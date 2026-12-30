@@ -13,8 +13,8 @@ decision goes into an append-only log, so a run survives `kill -9` and can expla
     pip install 'agentkernel[sdk] @ git+https://github.com/aabhimittal/agentkernel'
 
 Your repo needs a committed `.claude/workflow/eval.json`, the same file
-[loopgraph](https://github.com/aabhimittal/loopgraph) uses. Checks must pass from a clean checkout, so a Node project's
-check has to install its own dependencies.
+[loopgraph](https://github.com/aabhimittal/loopgraph) uses. Each check runs in its own clean checkout, so a Node
+project's checks each have to install their own dependencies.
 
 `plan.json`:
 
@@ -41,7 +41,7 @@ replace `--no-sandbox` with `--script calls.json`, where the file maps task ids 
   of the ceiling.
 - Agents get five tools (read, search, write, edit, check) and no shell. The kernel performs each action after checking it.
 - Only files inside a task's write scopes are committed. Changing an existing protected test fails the task.
-- Checks run in a clean checkout of the commit, not in the agent's own folder.
+- Each check runs in its own clean checkout of the commit, not in the agent's folder.
 - The budget is held before a task starts. If a crash hides the real cost, the full hold is charged.
 - Two tries per task, and one kernel per run. A task that failed twice stays failed: fix the plan and start a new run.
 

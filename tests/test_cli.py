@@ -139,3 +139,13 @@ def test_git_failure_is_a_clear_error(e):
     e.plan([task("a", budget=800_000)]); e.script({"a.1": [["cost", 500_000]], "a.2": [GOOD]}); e.run()
     git(e.repo, "checkout", "-q", "-b", f"agentkernel/{e.id}"); code, out = e.resume("--ceiling-usd", "2")
     assert code == 2 and "git branch" in out and "Traceback" not in out
+def test_one_check_cannot_make_the_next_one_pass(e):
+    e.checks(first="touch planted", second="test -f planted"); e.plan([task("a", accept=["first", "second"])]); e.commit()
+    assert e.run()[0] == 1 and "check second failed" in e.explain()
+def test_git_does_not_get_your_environment(e):
+    (e.repo / ".gitattributes").write_text("*.txt filter=f\n"); e.commit()
+    git(e.repo, "config", "filter.f.clean", f"env > {e.tmp}/seen; cat"); assert e.run()[0] == 0
+    assert "PATH=" in (e.tmp / "seen").read_text() and "MY_SECRET" not in (e.tmp / "seen").read_text()
+def test_secret_cut_by_truncation_is_still_redacted(e):
+    e.checks(unit="printf 'password=%05000d' 7; printf ' end'; exit 1"); e.commit(); e.script({"a": [["exec", "unit", {}]]}); e.run()
+    raw = b"".join(p.read_bytes() for p in e.home.glob("events.db*")); assert b"0" * 50 not in raw and b"REDACTED" in raw

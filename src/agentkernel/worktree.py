@@ -5,17 +5,22 @@ Agents see the worktree as /w. Nothing here is a sandbox: checks run code the ag
 import os, pathlib, re, shutil, signal, subprocess, tempfile
 
 from .caps import allowed, under
+from .store import redact
 
 CONFIG = ".claude/workflow/eval.json"  # the contract shared with loopgraph
 MAX_OUT = 20_000
 
 class GitError(Exception): pass
 
+def basic_env():
+    """Agent-written code and repo config can reach child processes, so they do not get your API keys."""
+    return {k: os.environ[k] for k in ("PATH", "HOME", "LANG", "TMPDIR") if k in os.environ}
+
 def git(root, *args, input=None, env=None, ok=(0,)):
     # no repo hooks: they are code, and an agent may have changed what they run
-    r = subprocess.run(["git", "-C", str(root), "-c", "core.hooksPath=/dev/null", "-c", "commit.gpgsign=false",
+    r = subprocess.run(["git", "-C", str(root), "-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false", "-c", "commit.gpgsign=false",
                         "-c", "user.name=agentkernel", "-c", "user.email=agentkernel@localhost", *args],
-                       input=input, capture_output=True, env={**os.environ, **(env or {})})
+                       input=input, capture_output=True, env={**basic_env(), **(env or {})})
     if r.returncode not in ok: raise GitError(f"git {args[0]}: {r.stderr.decode(errors='replace').strip()[-500:]}")
     return r.stdout.decode(errors="surrogateescape")
 
@@ -56,14 +61,13 @@ def protected_changes(repo, start, head, globs):
     return [f for f in out.split("\0") if f and (f == CONFIG or any(glob_match(f, g) for g in globs))]
 
 def run_check(check, cwd):
-    """Own process group, so a timeout or a kill also stops its children. Only basic variables are passed."""
-    env = {k: os.environ[k] for k in ("PATH", "HOME", "LANG", "TMPDIR") if k in os.environ}
+    """Own process group, so a timeout or a kill also stops its children."""
     p = subprocess.Popen(check["cmd"], shell=True, cwd=cwd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-                         stderr=subprocess.STDOUT, start_new_session=True, env={**env, "LOOPGRAPH_DISABLE": "1"})
+                         stderr=subprocess.STDOUT, start_new_session=True, env={**basic_env(), "LOOPGRAPH_DISABLE": "1"})
     timeout = check.get("timeout_s", 300)
     try:
         out, _ = p.communicate(timeout=timeout)
-        return p.returncode == 0, f"exit {p.returncode}\n" + out.decode(errors="replace")[-4000:]
+        return p.returncode == 0, f"exit {p.returncode}\n" + redact(out.decode(errors="replace"))[-4000:]  # redact first: a cut secret no longer looks like one
     except subprocess.TimeoutExpired:
         return False, f"timed out after {timeout}s"
     finally:

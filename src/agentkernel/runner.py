@@ -1,4 +1,4 @@
-"""Connects the scheduler to worktrees: one fresh worktree per try, one clean checkout per verification."""
+"""Connects the scheduler to worktrees: one fresh worktree per try, one clean checkout per check."""
 import json
 
 from . import worktree
@@ -49,8 +49,8 @@ class Runner:
         hit = worktree.protected_changes(self.repo, body["start_sha"], body["head_sha"], self.globs)
         bad = ["protected files changed or deleted: " + ", ".join(hit[:5])] if hit else []
         if not bad:
-            wt = worktree.add(self.repo, self.dir / f"verify-{pid}", body["head_sha"])
-            for a in task["accept"]:
+            for n, a in enumerate(task["accept"]):  # a fresh checkout each, so one check cannot set up the next
+                wt = worktree.add(self.repo, self.dir / f"verify-{pid}-{n}", body["head_sha"])
                 ok, out = worktree.run_check(self.checks[a], wt)
                 if not ok: bad.append(f"check {a} failed: " + "\n".join(out.strip().splitlines()[-15:]))
         if bad: self.store.append(self.run, pid, "VerifyFailed", {"id": task["id"], "problems": bad})

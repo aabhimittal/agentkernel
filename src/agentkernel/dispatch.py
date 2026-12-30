@@ -1,7 +1,7 @@
 """The only path from an agent to a side effect."""
 from .caps import Denied, allowed, norm
 from .state import fold
-from .store import canon, sha
+from .store import canon, redact, sha
 
 class Stuck(Exception): pass
 
@@ -21,5 +21,5 @@ class Dispatcher:
         s.st.append(s.run, pid, "SyscallIntent", {"call": call, "op": op, "target": target, "effect": effect})
         try: ok, out = fn(target, args)
         except Exception as e: ok, out = False, f"{type(e).__name__}: {e}"
-        s.st.append(s.run, pid, "SyscallResult", {"call": call, "key": key, "ok": ok, "out": out[-2000:]})
+        s.st.append(s.run, pid, "SyscallResult", {"call": call, "key": key, "ok": ok, "out": redact(out)[-2000:]})
         return ok, out
