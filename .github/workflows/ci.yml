@@ -5,9 +5,13 @@ permissions:
 jobs:
   test:
     runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        python: ["3.10", "3.13"]
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
-        with: { python-version: "3.12" }
-      - run: pip install pytest
+        with: { python-version: "${{ matrix.python }}" }
+      - run: pip install pytest '.[sdk]'
       - run: python3 -m pytest -q
+      - run: agentkernel --help && python3 -c "import claude_agent_sdk, agentkernel.sdk"

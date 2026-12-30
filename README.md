@@ -1,19 +1,59 @@
 # agentkernel
 
-A Python supervisor core for running many agents: an append-only event log, budget holds, capability checks, stuck
-detection and crash recovery. The planner proposes; plain code decides.
+Runs a plan of coding-agent tasks with hard limits. The planner and the agents propose; plain code decides. Every
+decision goes into an append-only log, so a run survives `kill -9` and can explain itself afterwards.
 
-**Status: M0, reference code.** It is sequential, re-reads the whole log for each decision, and has no agent driver,
-sandbox or CLI yet. It cannot run a real agent. The container described in the spec is the real security boundary, and
-it does not exist yet.
+**Status: M3.** One worker at a time, using the Claude Agent SDK. You write the plan; there is no planner yet.
 
-Before building further, read section B1 of the [spec](https://github.com/aabhimittal/loopgraph/blob/main/SPEC.md):
-continue only if [loopgraph](https://github.com/aabhimittal/loopgraph) has hit a limit you can name.
+> **There is no sandbox yet.** Checks run code the agent wrote, as you, on your machine. Only use it on repos and
+> tasks where you would accept that. This is why `--no-sandbox` is required. The container is M4.
+
+## Use
+
+    pip install 'agentkernel[sdk] @ git+https://github.com/aabhimittal/agentkernel'
+
+Your repo needs a committed `.claude/workflow/eval.json`, the same file
+[loopgraph](https://github.com/aabhimittal/loopgraph) uses. Checks must pass from a clean checkout, so a Node project's
+check has to install its own dependencies.
+
+`plan.json`:
+
+    {"tasks": [{
+      "id": "rate-limit", "deps": [], "goal": "Add a token bucket to src/middleware",
+      "caps": [{"op": "fs:write", "scope": "/w/src/middleware"}],
+      "accept": ["unit"], "risk": "high", "budget_micro_usd": 600000
+    }]}
+
+`/w` is the repo root. `accept` lists check ids from `eval.json`, never commands.
+
+    agentkernel run plan.json --ceiling-usd 2 --no-sandbox   # prints the run id
+    agentkernel explain RUN                                  # why each task ran and how it ended
+    agentkernel kill RUN
+    agentkernel resume RUN --no-sandbox                      # after a crash, a kill or a budget stop
+
+Verified work lands on the branch `agentkernel/RUN`. Your checkout is never touched. To try a plan without a model,
+replace `--no-sandbox` with `--script calls.json`, where the file maps task ids to tool calls:
+`{"rate-limit": [["fs:write", "/w/src/middleware/bucket.py", {"content": "..."}]]}`.
+
+## What is enforced
+
+- The whole plan is refused if any part is bad: cycles, unknown checks, overlapping parallel writes, budgets over 85%
+  of the ceiling.
+- Agents get five tools (read, search, write, edit, check) and no shell. The kernel performs each action after checking it.
+- Only files inside a task's write scopes are committed. Changing an existing protected test fails the task.
+- Checks run in a clean checkout of the commit, not in the agent's own folder.
+- The budget is held before a task starts. If a crash hides the real cost, the full hold is charged.
+- Two tries per task, and one kernel per run. A task that failed twice stays failed: fix the plan and start a new run.
+
+## Known limits
+
+- `risk` is recorded but changes nothing until model verifiers exist (M5).
+- No agent tool has an external effect yet. If one is added, a task it leaves in `NEEDS_HUMAN` has no command to clear it.
+- State lives in `~/.agentkernel` (or `AGENTKERNEL_HOME`). Finished runs are never cleaned up.
+- The whole log is re-read for each decision: fine for thousands of events, slow for millions.
 
 ## Develop
 
-Needs Python 3.10+ and pytest. No other dependencies.
+    pip install pytest && python3 -m pytest -q
 
-    python3 -m pytest -q
-
-`test_kill9` kills a run with `kill -9` at 50 random points and asserts that no external effect is duplicated.
+The design is in the [spec](https://github.com/aabhimittal/loopgraph/blob/main/SPEC.md), Part B.
