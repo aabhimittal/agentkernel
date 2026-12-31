@@ -54,6 +54,8 @@ copied in, and only the exit code and output come back.
 
 - The whole plan is refused if any part is bad: cycles, unknown checks, overlapping parallel writes, budgets over 85%
   of the ceiling.
+- Every check is first run on the untouched code, before any agent starts. The run stops if a check already fails and
+  several tasks would each have to fix it alone. It also says which tasks' checks already pass, since those prove nothing.
 - Agents get five tools (read, search, write, edit, check) and no shell. The kernel performs each action after checking it.
 - Only files inside a task's write scopes are committed. Changing an existing protected test fails the task.
 - Each check runs in its own clean checkout of the commit, not in the agent's folder.

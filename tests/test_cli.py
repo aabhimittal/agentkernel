@@ -111,7 +111,7 @@ def test_raising_the_ceiling_on_resume_unblocks_a_task(e):
 def gone(pid):
     p = subprocess.run(["ps", "-o", "stat=", "-p", str(pid)], capture_output=True, text=True).stdout.strip(); return not p or p.startswith("Z")
 def test_kill_stops_the_run_and_its_children_and_resume_finishes(e):
-    flag = e.tmp / "child"; e.checks(unit=f"if [ ! -f {flag} ]; then echo $$ > {flag}; sleep 50; fi; grep -q good app.txt"); e.commit()
+    flag = e.tmp / "child"; e.checks(unit=f"grep -q good app.txt || exit 1; if [ ! -f {flag} ]; then echo $$ > {flag}; sleep 50; fi"); e.commit()
     p = e.start(); wait_for(lambda: flag.exists() and flag.read_text().strip(), "the check to start"); child = int(flag.read_text())
     code, out = e.resume(); assert code == 2 and "already running" in out
     t = time.time(); assert e.cli("kill", e.id)[0] == 0 and time.time() - t < 8; p.wait(5)
@@ -122,7 +122,7 @@ def test_kill_stops_the_run_and_its_children_and_resume_finishes(e):
 def test_kill9_then_resume_always_finishes(e):
     e.plan([task(i, scope=f"/w/{i}.txt", accept=["ok"]) for i in "abc"]); e.script({i: [["fs:write", f"/w/{i}.txt", {"content": i}]] for i in "abc"}); random.seed(2)
     for n in range(8):
-        p = e.start(); time.sleep(random.uniform(0, .5)); p.kill(); p.wait()
+        p = e.start(); time.sleep(random.uniform(0, 1)); p.kill(); p.wait()
         code, out = e.resume(); assert code == 0, out
         assert [e.show(f"{i}.txt") for i in "abc"] == ["a", "b", "c"]
     assert git(e.repo, "worktree", "list").count("\n") == 0
@@ -136,7 +136,7 @@ def test_agents_never_see_host_paths(e):
     found = handlers(str(e.repo), None)["fs:read"][1]("/w", {"pattern": "start"})[1]
     assert "app.txt" in found and str(e.repo) not in found
 def test_verified_work_is_published_even_if_the_run_is_killed(e):
-    flag = e.tmp / "started"; e.checks(unit="grep -q good app.txt", slow=f"touch {flag}; sleep 50"); e.plan([task("a"), task("b", ["a"], "/w/b.txt", ["slow"])]); e.commit()
+    flag = e.tmp / "started"; e.checks(unit="grep -q good app.txt", slow=f"grep -q good app.txt || exit 1; touch {flag}; sleep 50"); e.plan([task("a"), task("b", ["a"], "/w/b.txt", ["slow"])]); e.commit()
     p = e.start(); wait_for(flag.exists, "task b"); assert e.cli("kill", e.id)[0] == 0; p.wait(5); assert e.show("app.txt") == "good"
 def test_git_failure_is_a_clear_error(e):
     e.plan([task("a", budget=800_000)]); e.script({"a.1": [["cost", 500_000]], "a.2": [GOOD]}); e.run()
@@ -168,3 +168,39 @@ def test_every_line_of_a_large_file_can_be_read(tmp_path):
     assert read("/w/big.txt", {})[1].startswith("line 1 ")
     assert read("/w/big.txt", {"start": 1000})[1].startswith("line 1000 ")
     assert not read("/w/big.txt", {"start": 9999})[0]
+
+def test_a_broken_check_shared_by_unrelated_tasks_stops_the_run_before_any_agent(e):
+    e.checks(a="grep -q good app.txt", b="grep -q hi b.txt", old="echo 3 old tests failed; exit 1"); e.commit()
+    e.plan([task("a", accept=["a", "old"]), task("b", scope="/w/b.txt", accept=["b", "old"])]); e.script({"a": [GOOD]})
+    code, out = e.run()
+    assert code == 2 and "check old" in out and "a, b" in out and "3 old tests failed" in out and "Traceback" not in out
+    x = e.explain(); assert "a PENDING  tries 0" in x and "spent $0.0000" in x and "old" in x
+    assert git(e.repo, "worktree", "list").count("\n") == 0
+    code, again = e.resume(); assert code == 2 and "check old" in again
+
+def test_a_failing_check_may_be_shared_when_one_task_goes_first(e):
+    e.checks(unit="grep -q good app.txt"); e.commit()
+    e.plan([task("a"), task("b", ["a"], "/w/b.txt"), task("c", ["a"], "/w/c.txt")])
+    e.script({"a": [GOOD], "b": [["fs:write", "/w/b.txt", {"content": "b"}]], "c": [["fs:write", "/w/c.txt", {"content": "c"}]]})
+    code, out = e.run(); assert code == 0, out
+    assert "failing before any work: unit" in out
+
+def test_a_task_whose_checks_already_pass_is_pointed_out(e):
+    e.plan([task("a", accept=["ok"]), task("b", scope="/w/b.txt", accept=["ok", "unit"])])
+    e.script({"a": [GOOD], "b": [["fs:write", "/w/b.txt", {"content": "b"}]]})
+    code, out = e.run(); assert code == 0, out
+    note = [l for l in out.splitlines() if "already pass" in l]; assert len(note) == 1 and note[0].startswith("a:")
+
+def test_checks_are_tried_once_even_if_the_run_is_resumed(e):
+    log = e.tmp / "ran"; e.checks(unit=f"echo x >> {log}; grep -q good app.txt"); e.commit()
+    e.plan([task("a", budget=800_000)]); e.script({"a.1": [["cost", 500_000]], "a.2": [GOOD]}); e.run()
+    assert log.read_text().count("x") == 2  # the start and the first try
+    e.resume("--ceiling-usd", "2"); assert log.read_text().count("x") == 3
+
+def test_a_kill_while_the_checks_are_tried_leaves_nothing_behind(e):
+    flag = e.tmp / "child"; e.checks(unit=f"if [ ! -f {flag} ]; then echo $$ > {flag}; sleep 50; fi; grep -q good app.txt"); e.commit()
+    p = e.start(); wait_for(lambda: flag.exists() and flag.read_text().strip(), "the check to start"); child = int(flag.read_text())
+    assert e.cli("kill", e.id)[0] == 0; p.wait(5)
+    assert not pathlib.Path(f"/proc/{child}").exists() and git(e.repo, "worktree", "list").count("\n") == 0
+    assert "a PENDING  tries 0" in e.explain()
+    code, out = e.resume(); assert code == 0 and e.show("app.txt") == "good", out

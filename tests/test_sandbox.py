@@ -67,8 +67,8 @@ def test_kill_removes_the_container(e):
     e.checks(unit="sleep 60"); e.commit(); p = e.start(); wait_for(e.containers, "the container"); assert e.cli("kill", e.id)[0] == 0; p.wait(5); assert not e.containers()
 
 def test_resume_after_kill9_removes_the_old_container_and_stays_sandboxed(e):
-    e.checks(unit="test -f /bin/busybox && { grep -q good app.txt || sleep 60; }"); e.commit(); e.script({"a": [["exec", "unit", {}]], "a.2": [GOOD]})
-    p = e.start(); wait_for(e.containers, "the container"); old = e.containers(); p.kill(); p.wait(); assert e.containers() == old
+    e.checks(unit="test -f /bin/busybox && { grep -q good app.txt || { grep -q wait app.txt && sleep 60; }; }"); e.commit(); e.script({"a": [["fs:write", "/w/app.txt", {"content": "wait"}], ["exec", "unit", {}]], "a.2": [GOOD]})
+    p = e.start(); wait_for(lambda: "a RUNNING" in e.explain() and e.containers(), "the container"); old = e.containers(); p.kill(); p.wait(); assert e.containers() == old
     code, out = e.resume(); assert code == 0, out
     assert not e.containers()
 

@@ -14,8 +14,8 @@ def check_dag(tasks):
         for i in free: del deps[i]
         for d in deps.values(): d.difference_update(free)
 
-def check_overlap(tasks):
-    """Reject parallel tasks whose write scopes overlap."""
+def upstreams(tasks):
+    """Task id -> every task that must finish before it."""
     deps = {t["id"]: set(t["deps"]) for t in tasks}
     def upstream(i):
         seen, todo = set(), list(deps[i])
@@ -23,15 +23,25 @@ def check_overlap(tasks):
             d = todo.pop()
             if d not in seen: seen.add(d); todo += deps[d]
         return seen
-    up = {i: upstream(i) for i in deps}
+    return {i: upstream(i) for i in deps}
+
+def check_overlap(tasks):
+    """Reject parallel tasks whose write scopes overlap."""
+    up = upstreams(tasks)
     writes = {t["id"]: [c for c in t["caps"] if c["op"] == "fs:write"] for t in tasks}
-    for a in deps:
-        for b in deps:
+    for a in up:
+        for b in up:
             if a < b and a not in up[b] and b not in up[a]:
                 for x in writes[a]:
                     for y in writes[b]:
                         if allowed([x], "fs:write", y["scope"]) or allowed([y], "fs:write", x["scope"]):
                             raise ValueError(f"write overlap: {a}, {b}")
+
+def impossible_checks(tasks, failing):
+    """Failing checks that several tasks would each have to fix alone, as {check: task ids}."""
+    up, needs = upstreams(tasks), {t["id"]: t["accept"] for t in tasks}
+    first = {c: sorted(i for i in needs if c in needs[i] and not any(c in needs[u] for u in up[i])) for c in failing}
+    return {c: ids for c, ids in first.items() if len(ids) > 1}
 
 FIELDS = {"id": str, "deps": list, "goal": str, "caps": list, "accept": list, "risk": str, "budget_micro_usd": int}
 
