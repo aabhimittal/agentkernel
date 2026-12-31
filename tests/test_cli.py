@@ -132,6 +132,9 @@ def test_agents_never_see_host_paths(e):
     from agentkernel import EventStore
     outs = [b["out"] for _, _, t, b in EventStore(e.home / "events.db").read(e.id) if t == "SyscallResult"]
     assert "/w/missing.txt" in outs[0] and "/w" in outs[1] and not any(str(e.tmp) in o for o in outs)
+    from agentkernel.worktree import handlers  # what a read returns is not logged, so look at it directly
+    found = handlers(str(e.repo), None)["fs:read"][1]("/w", {"pattern": "start"})[1]
+    assert "app.txt" in found and str(e.repo) not in found
 def test_verified_work_is_published_even_if_the_run_is_killed(e):
     flag = e.tmp / "started"; e.checks(unit="grep -q good app.txt", slow=f"touch {flag}; sleep 50"); e.plan([task("a"), task("b", ["a"], "/w/b.txt", ["slow"])]); e.commit()
     p = e.start(); wait_for(flag.exists, "task b"); assert e.cli("kill", e.id)[0] == 0; p.wait(5); assert e.show("app.txt") == "good"

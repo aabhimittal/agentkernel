@@ -21,5 +21,7 @@ class Dispatcher:
         s.st.append(s.run, pid, "SyscallIntent", {"call": call, "op": op, "target": target, "effect": effect})
         try: ok, out = fn(target, args)
         except Exception as e: ok, out = False, f"{type(e).__name__}: {e}"
-        s.st.append(s.run, pid, "SyscallResult", {"call": call, "key": key, "ok": ok, "out": redact(out)[-2000:]})
+        # file contents stay out of the log: redaction cannot recognise a secret that was only partly read
+        logged = f"[{len(out)} characters, not logged]" if ok and effect == "read" else redact(out)[-2000:]
+        s.st.append(s.run, pid, "SyscallResult", {"call": call, "key": key, "ok": ok, "out": logged})
         return ok, out
