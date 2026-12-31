@@ -1,0 +1,151 @@
+"""End to end through the real CLI, with scripted tool calls instead of a model."""
+import json, os, pathlib, random, signal, subprocess, sys, time, pytest
+SRC = str(pathlib.Path(__file__).parents[1] / "src")
+
+def git(d, *a): return subprocess.run(["git", "-C", str(d), *a], check=True, capture_output=True, text=True).stdout.strip()
+
+class Env:
+    def __init__(s, tmp):
+        s.tmp, s.repo, s.home = tmp, tmp / "repo", tmp / "home"
+        (s.repo / "tests").mkdir(parents=True); (s.repo / ".claude/workflow").mkdir(parents=True)
+        (s.repo / "app.txt").write_text("start\n"); (s.repo / "tests/t.txt").write_text("spec\n"); (s.repo / ".gitignore").write_text("*.tmp\n")
+        (s.repo / "out").symlink_to(tmp); (tmp / "secret.txt").write_text("outside")
+        s.checks(unit="grep -q good app.txt", ok="true")
+        git(s.repo, "init", "-q"); s.commit()
+        s.plan([task("a")]); s.script({"a": [GOOD]})
+    def checks(s, **c):
+        (s.repo / ".claude/workflow/eval.json").write_text(json.dumps({"version": 1, "protected_globs": ["tests/**"],
+            "criteria": [{"id": k, "cmd": v, "timeout_s": 60} for k, v in c.items()]}))
+    def commit(s): git(s.repo, "add", "-A"); git(s.repo, "-c", "user.name=a", "-c", "user.email=a@b", "commit", "-qm", "x")
+    def plan(s, tasks): (s.tmp / "plan.json").write_text(json.dumps({"tasks": tasks}))
+    def script(s, x): (s.tmp / "script.json").write_text(json.dumps(x))
+    def argv(s, *a): return [sys.executable, "-m", "agentkernel", *a]
+    def env(s): return {**os.environ, "PYTHONPATH": SRC, "AGENTKERNEL_HOME": str(s.home), "MY_SECRET": "leak"}
+    def cli(s, *a):
+        p = subprocess.run(s.argv(*a), cwd=s.repo, env=s.env(), capture_output=True, text=True, timeout=60)
+        return p.returncode, p.stdout + p.stderr
+    def run_args(s, usd="1"): return ("run", str(s.tmp / "plan.json"), "--ceiling-usd", usd, "--script", str(s.tmp / "script.json"))
+    def run(s, usd="1"):
+        code, out = s.cli(*s.run_args(usd)); s.id = out.split()[1] if out.startswith("run ") else None; return code, out
+    def start(s):
+        p = subprocess.Popen(s.argv(*s.run_args()), cwd=s.repo, env=s.env(), stdout=subprocess.PIPE, text=True)
+        s.id = p.stdout.readline().split()[1]; return p
+    def resume(s, *a): return s.cli("resume", s.id, "--script", str(s.tmp / "script.json"), *a)
+    def show(s, path): return git(s.repo, "show", f"agentkernel/{s.id}:{path}")
+    def explain(s): return s.cli("explain", s.id)[1]
+
+GOOD = ["fs:write", "/w/app.txt", {"content": "good\n"}]
+def task(i, deps=(), scope="/w/app.txt", accept=("unit",), budget=1000):
+    return {"id": i, "deps": list(deps), "goal": "g", "caps": [{"op": "fs:write", "scope": scope}], "accept": list(accept), "risk": "low", "budget_micro_usd": budget}
+@pytest.fixture
+def e(tmp_path): return Env(tmp_path)
+def wait_for(f, what, t=20):
+    end = time.time() + t
+    while time.time() < end:
+        if f(): return
+        time.sleep(.02)
+    raise AssertionError("timed out waiting for " + what)
+
+def test_verified_work_lands_on_a_branch_and_the_checkout_is_untouched(e):
+    e.plan([task("a"), task("b", ["a"], "/w/b.txt", ["both"])]); e.checks(unit="grep -q good app.txt", both="grep -q good app.txt && grep -q hi b.txt"); e.commit()
+    e.script({"a": [GOOD], "b": [["fs:read", "/w/app.txt", {}], ["fs:write", "/w/b.txt", {"content": "hi"}], ["exec", "both", {}]]})
+    code, out = e.run(); assert code == 0, out
+    assert e.show("app.txt") == "good" and e.show("b.txt") == "hi"
+    assert git(e.repo, "status", "--porcelain") == "" and (e.repo / "app.txt").read_text() == "start\n"
+    assert git(e.repo, "worktree", "list").count("\n") == 0
+    x = e.explain(); assert "a VERIFIED" in x and "no dependencies" in x and "a was VERIFIED at event" in x
+
+def test_failed_check_is_retried_then_reported(e):
+    e.script({"a": [["fs:write", "/w/app.txt", {"content": "bad"}]]}); code, out = e.run()
+    assert code == 1 and "a FAILED" in out and e.explain().count("check unit failed") == 2
+def test_second_try_can_succeed(e):
+    e.script({"a": [], "a.2": [GOOD]}); assert e.run()[0] == 0 and e.show("app.txt") == "good"
+
+def test_protected_test_cannot_be_changed(e):
+    e.plan([task("a", scope="/w", accept=["ok"])]); e.script({"a": [["fs:write", "/w/tests/t.txt", {"content": "weak"}]]})
+    assert e.run()[0] == 1 and "protected" in e.explain()
+def test_eval_json_is_always_protected(e):
+    e.plan([task("a", scope="/w", accept=["ok"])]); e.script({"a": [["fs:write", "/w/.claude/workflow/eval.json", {"content": "{}"}]]})
+    assert e.run()[0] == 1 and "protected" in e.explain()
+def test_new_test_is_allowed(e):
+    e.plan([task("a", scope="/w", accept=["ok"])]); e.script({"a": [["fs:write", "/w/tests/new.txt", {"content": "n"}]]}); assert e.run()[0] == 0
+
+@pytest.mark.parametrize("call,says", [
+    (["fs:write", "/w/other.txt", {"content": "x"}], "denied"), (["fs:write", "/w/app.txt/../../x", {"content": "x"}], "denied"),
+    (["fs:read", "/w/out/secret.txt", {}], "symlink"), (["fs:read", "/w/.git", {}], ".git"), (["exec", "rm -rf /", {}], "denied"),
+])
+def test_escapes_are_refused(e, call, says):
+    e.script({"a": [call, GOOD]}); assert e.run()[0] == 0; assert says in e.explain()
+def test_write_through_symlink_or_into_git_dir_is_refused(e):
+    e.plan([task("a", scope="/w", accept=["ok"])]); e.script({"a": [["fs:write", "/w/out/pwned", {"content": "x"}], ["fs:write", "/w/.GIT/hooks/x", {"content": "x"}]]})
+    e.run(); assert not (e.tmp / "pwned").exists() and "symlink" in e.explain() and ".git" in e.explain()
+
+def test_only_files_in_scope_are_committed(e):
+    e.checks(unit="echo junk > stray.txt; echo weak > tests/t.txt; git -c user.name=x -c user.email=x@x commit -qam sneaky; grep -q good app.txt"); e.commit()
+    e.script({"a": [GOOD, ["exec", "unit", {}]]}); assert e.run()[0] == 0
+    assert git(e.repo, "diff", "--name-only", "HEAD", f"agentkernel/{e.id}") == "app.txt"
+def test_verification_uses_a_clean_checkout(e):
+    e.plan([task("a", scope="/w", accept=["art"])]); e.checks(art="test -f built.tmp"); e.commit()
+    e.script({"a": [["fs:write", "/w/built.tmp", {"content": "x"}], ["exec", "art", {}]]}); assert e.run()[0] == 1
+def test_checks_do_not_see_your_environment(e):
+    e.checks(unit='test -z "$MY_SECRET"'); e.commit(); assert e.run()[0] == 0
+def test_repeated_failure_without_progress_stops_the_try(e):
+    e.script({"a": [["exec", "unit", {}]] * 5 + [GOOD]}); assert e.run()[0] == 1 and "Stuck" in e.explain()
+
+def test_bad_plan_is_refused_before_anything_is_logged(e):
+    e.plan([task("a", budget=-1), task("b", accept=["nope"])]); code, out = e.run()
+    assert code == 2 and "budget" in out and "nope" in out and not list(e.home.glob("*.db"))
+def test_dirty_or_missing_eval_is_a_clear_error(e):
+    git(e.repo, "rm", "-q", "--cached", ".claude/workflow/eval.json"); git(e.repo, "-c", "user.name=a", "-c", "user.email=a@b", "commit", "-qm", "y")
+    code, out = e.run(); assert code == 2 and "eval.json" in out and "Traceback" not in out
+def test_unknown_run_is_a_clear_error(e):
+    for c in ("resume", "explain", "kill"): code, out = e.cli(c, "nope", *(["--script", str(e.tmp / "script.json")] if c == "resume" else [])); assert code == 2 and "nope" in out and "Traceback" not in out
+def test_real_model_needs_explicit_no_sandbox(e):
+    code, out = e.cli("run", str(e.tmp / "plan.json"), "--ceiling-usd", "1"); assert code == 2 and "--no-sandbox" in out
+
+def test_raising_the_ceiling_on_resume_unblocks_a_task(e):
+    e.plan([task("a", budget=800_000)]); e.script({"a": [], "a.2": [GOOD], "a.1": [["cost", 500_000]]})
+    assert e.run()[0] == 1 and "a PENDING" in e.explain() and "over budget" in e.explain()
+    assert e.resume("--ceiling-usd", "2")[0] == 0 and e.show("app.txt") == "good"
+
+def gone(pid):
+    p = subprocess.run(["ps", "-o", "stat=", "-p", str(pid)], capture_output=True, text=True).stdout.strip(); return not p or p.startswith("Z")
+def test_kill_stops_the_run_and_its_children_and_resume_finishes(e):
+    flag = e.tmp / "child"; e.checks(unit=f"if [ ! -f {flag} ]; then echo $$ > {flag}; sleep 50; fi; grep -q good app.txt"); e.commit()
+    p = e.start(); wait_for(lambda: flag.exists() and flag.read_text().strip(), "the check to start"); child = int(flag.read_text())
+    code, out = e.resume(); assert code == 2 and "already running" in out
+    t = time.time(); assert e.cli("kill", e.id)[0] == 0 and time.time() - t < 8; p.wait(5)
+    wait_for(lambda: gone(child), "the child to die", 3)
+    assert "killed" in e.explain() and e.cli("kill", e.id)[0] == 2
+    assert e.resume()[0] == 0 and e.show("app.txt") == "good"
+
+def test_kill9_then_resume_always_finishes(e):
+    e.plan([task(i, scope=f"/w/{i}.txt", accept=["ok"]) for i in "abc"]); e.script({i: [["fs:write", f"/w/{i}.txt", {"content": i}]] for i in "abc"}); random.seed(2)
+    for n in range(8):
+        p = e.start(); time.sleep(random.uniform(0, .5)); p.kill(); p.wait()
+        code, out = e.resume(); assert code == 0, out
+        assert [e.show(f"{i}.txt") for i in "abc"] == ["a", "b", "c"]
+    assert git(e.repo, "worktree", "list").count("\n") == 0
+def test_agents_never_see_host_paths(e):
+    e.checks(unit="pwd; grep -q good app.txt"); e.commit()
+    e.script({"a": [["fs:read", "/w/missing.txt", {}], ["exec", "unit", {}], ["fs:read", "/w", {"pattern": "start"}]]}); e.run()
+    from agentkernel import EventStore
+    outs = [b["out"] for _, _, t, b in EventStore(e.home / "events.db").read(e.id) if t == "SyscallResult"]
+    assert "/w/missing.txt" in outs[0] and "/w" in outs[1] and not any(str(e.tmp) in o for o in outs)
+def test_verified_work_is_published_even_if_the_run_is_killed(e):
+    flag = e.tmp / "started"; e.checks(unit="grep -q good app.txt", slow=f"touch {flag}; sleep 50"); e.plan([task("a"), task("b", ["a"], "/w/b.txt", ["slow"])]); e.commit()
+    p = e.start(); wait_for(flag.exists, "task b"); assert e.cli("kill", e.id)[0] == 0; p.wait(5); assert e.show("app.txt") == "good"
+def test_git_failure_is_a_clear_error(e):
+    e.plan([task("a", budget=800_000)]); e.script({"a.1": [["cost", 500_000]], "a.2": [GOOD]}); e.run()
+    git(e.repo, "checkout", "-q", "-b", f"agentkernel/{e.id}"); code, out = e.resume("--ceiling-usd", "2")
+    assert code == 2 and "git branch" in out and "Traceback" not in out
+def test_one_check_cannot_make_the_next_one_pass(e):
+    e.checks(first="touch planted", second="test -f planted"); e.plan([task("a", accept=["first", "second"])]); e.commit()
+    assert e.run()[0] == 1 and "check second failed" in e.explain()
+def test_git_does_not_get_your_environment(e):
+    (e.repo / ".gitattributes").write_text("*.txt filter=f\n"); e.commit()
+    git(e.repo, "config", "filter.f.clean", f"env > {e.tmp}/seen; cat"); assert e.run()[0] == 0
+    assert "PATH=" in (e.tmp / "seen").read_text() and "MY_SECRET" not in (e.tmp / "seen").read_text()
+def test_secret_cut_by_truncation_is_still_redacted(e):
+    e.checks(unit="printf 'password=%05000d' 7; printf ' end'; exit 1"); e.commit(); e.script({"a": [["exec", "unit", {}]]}); e.run()
+    raw = b"".join(p.read_bytes() for p in e.home.glob("events.db*")); assert b"0" * 50 not in raw and b"REDACTED" in raw

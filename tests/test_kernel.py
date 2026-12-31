@@ -1,6 +1,6 @@
 import pytest, sqlite3, threading, subprocess, sys, pathlib, random, time, signal
-SRC=str(pathlib.Path(__file__).parents[1]/"src/agentkernel"); sys.path.insert(0,SRC)
-from kernel import *
+SRC=str(pathlib.Path(__file__).parents[1]/"src"); sys.path.insert(0,SRC)
+from agentkernel import *
 @pytest.fixture
 def s(tmp_path): return EventStore(tmp_path/"e.db")
 def test_append_only(s):
@@ -49,7 +49,7 @@ def test_loop_retries_then_fails(s):
     st=run_loop(s,"r",lambda p,t:50,lambda t:False,1000)
     assert st["tasks"]["a"]["status"]=="FAILED" and st["tasks"]["b"]["status"]=="PENDING" and st["spent"]==100
 CHILD="""
-import sys,time; sys.path.insert(0,sys.argv[1]); from kernel import *
+import sys,time; sys.path.insert(0,sys.argv[1]); from agentkernel import *
 d=sys.argv[2]; s=EventStore(d+"/e.db")
 def push(t,a): open(d+"/pushes","a").write(t+chr(10)); time.sleep(.01); return True,"ok"
 D=Dispatcher(s,"r",{"push":("external",push)})

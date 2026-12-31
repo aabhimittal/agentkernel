@@ -1,0 +1,24 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "agentkernel"
+version = "0.1.0"
+description = "Crash-safe supervisor for coding agents: event log, budgets, capabilities, verification"
+readme = "README.md"
+requires-python = ">=3.10"
+license = "MIT"
+
+[project.optional-dependencies]
+sdk = ["claude-agent-sdk>=0.2"]
+
+[project.scripts]
+agentkernel = "agentkernel.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+pythonpath = ["src"]
+testpaths = ["tests"]
