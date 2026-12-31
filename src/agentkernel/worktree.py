@@ -1,11 +1,8 @@
-"""Git worktrees, and the file and check operations an agent can request in one.
-
-Agents see the worktree as /w. Nothing here is a sandbox: checks run code the agent wrote.
+"""Git worktrees, and the operations an agent can request in one. Agents see the worktree as /w.
 """
-import os, pathlib, re, shutil, signal, subprocess, tempfile
+import os, pathlib, re, shutil, subprocess, tempfile
 
 from .caps import allowed, under
-from .store import redact
 
 CONFIG = ".claude/workflow/eval.json"  # the contract shared with loopgraph
 MAX_OUT = 20_000
@@ -60,22 +57,7 @@ def protected_changes(repo, start, head, globs):
     out = git(repo, "diff", "--name-only", "-z", "--no-renames", "--diff-filter=a", start, head)
     return [f for f in out.split("\0") if f and (f == CONFIG or any(glob_match(f, g) for g in globs))]
 
-def run_check(check, cwd):
-    """Own process group, so a timeout or a kill also stops its children."""
-    p = subprocess.Popen(check["cmd"], shell=True, cwd=cwd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-                         stderr=subprocess.STDOUT, start_new_session=True, env={**basic_env(), "LOOPGRAPH_DISABLE": "1"})
-    timeout = check.get("timeout_s", 300)
-    try:
-        out, _ = p.communicate(timeout=timeout)
-        return p.returncode == 0, f"exit {p.returncode}\n" + redact(out.decode(errors="replace"))[-4000:]  # redact first: a cut secret no longer looks like one
-    except subprocess.TimeoutExpired:
-        return False, f"timed out after {timeout}s"
-    finally:
-        try: os.killpg(p.pid, signal.SIGKILL)
-        except ProcessLookupError: pass
-        p.wait()
-
-def handlers(wt, checks):
+def handlers(wt, check):
     def real(target):
         if not under(target, "/w"): raise ValueError("paths start with /w")
         rel = target[3:]
@@ -112,4 +94,4 @@ def handlers(wt, checks):
         return wrapped
 
     return {"fs:read": ("read", as_agent(read)), "fs:write": ("worktree", as_agent(write)),
-            "exec": ("worktree", as_agent(lambda t, a: run_check(checks[t], wt)))}
+            "exec": ("worktree", as_agent(lambda t, a: check(t, wt)))}
