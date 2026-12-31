@@ -16,10 +16,10 @@ def test_no_result_is_a_failure():
 
 def test_every_tool_maps_to_a_kernel_call():
     seen = []; call = lambda op, target, args: (seen.append((op, target, args)), (True, "out"))[1]
-    for name, args in [("read", {"path": "/w/a"}), ("search", {"path": "/w", "pattern": "x"}), ("write", {"path": "/w/a", "content": "c"}),
+    for name, args in [("read", {"path": "/w/a", "start": 7}), ("search", {"path": "/w", "pattern": "x"}), ("write", {"path": "/w/a", "content": "c"}),
                        ("edit", {"path": "/w/a", "old": "c", "new": "d"}), ("check", {"id": "unit"})]:
         assert use_tool(call, name, args) == {"content": [{"type": "text", "text": "out"}], "is_error": False}
-    assert seen == [("fs:read", "/w/a", {}), ("fs:read", "/w", {"pattern": "x"}), ("fs:write", "/w/a", {"content": "c"}),
+    assert seen == [("fs:read", "/w/a", {"start": 7}), ("fs:read", "/w", {"pattern": "x"}), ("fs:write", "/w/a", {"content": "c"}),
                     ("fs:write", "/w/a", {"old": "c", "new": "d"}), ("exec", "unit", {})]
 def test_denial_is_told_to_the_agent_but_stuck_ends_the_try():
     def denied(*a): raise Denied("fs:write /w/x")

@@ -15,9 +15,10 @@ class AgentFailed(Exception):
         super().__init__(why)
         if cost is not None: self.cost_micro_usd = cost
 
-STR = {"type": "string"}
+STR, INT = {"type": "string"}, {"type": "integer"}
+OPTIONAL = {"start"}
 TOOLS = {  # name: (kernel op, argument that is the target, description, properties)
-    "read": ("fs:read", "path", "Read a file, or list a directory. Paths start with /w.", {"path": STR}),
+    "read": ("fs:read", "path", "Read a file, or list a directory. Paths start with /w. A long file comes in parts; start is the first line to show.", {"path": STR, "start": INT}),
     "search": ("fs:read", "path", "Search files under a path with an extended regular expression.", {"path": STR, "pattern": STR}),
     "write": ("fs:write", "path", "Create or replace a whole file.", {"path": STR, "content": STR}),
     "edit": ("fs:write", "path", "Replace text that occurs exactly once in a file.", {"path": STR, "old": STR, "new": STR}),
@@ -56,7 +57,7 @@ def sdk_agent(model, effort):
         stuck = []
         def make(name):
             _, _, text, props = TOOLS[name]
-            @sdk.tool(name, text, {"type": "object", "properties": props, "required": list(props)})
+            @sdk.tool(name, text, {"type": "object", "properties": props, "required": [p for p in props if p not in OPTIONAL]})
             async def run(args):
                 # blocks the event loop on purpose: tool calls run one at a time, in log order
                 try: return use_tool(call, name, args)
