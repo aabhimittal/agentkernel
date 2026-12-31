@@ -2,7 +2,7 @@
 import argparse, contextlib, fcntl, json, os, pathlib, secrets, signal, sys, time
 
 from . import sandbox, worktree
-from .plan import plan_problems
+from .plan import impossible_checks, plan_problems
 from .runner import Runner, script_agent
 from .state import fold
 from .store import CAS, EventStore
@@ -82,7 +82,16 @@ def resume(a):
 
 def go(store, rid, agent):
     signal.signal(signal.SIGTERM, lambda *_: sys.exit(143))  # unwinds, so child processes are stopped too
-    st = Runner(store, rid, home(), agent).go()
+    runner = Runner(store, rid, home(), agent); failing = runner.preflight()
+    if failing is not None:
+        tasks = list(fold(store.read(rid))["tasks"].values())
+        if failing: print("failing before any work: " + ", ".join(failing))
+        for t in tasks:
+            if not set(t["accept"]) & set(failing): print(f"{t['id']}: its checks already pass, so they cannot show that the work was done")
+        if bad := impossible_checks(tasks, failing):
+            raise UserError("\n".join(f"check {c} already fails, and {', '.join(ids)} would each have to fix it alone. Fix the check, "
+                                      f"or let one task fix it first and make the others depend on it. It said:\n{failing[c]}" for c, ids in bad.items()))
+    st = runner.go()
     for i, t in st["tasks"].items(): print(i, t["status"])
     print(f"spent {usd(st['spent'])} of {usd(st['run']['ceiling'])}")
     if st["head"] != st["run"]["base_sha"]: print(f"verified work is on branch agentkernel/{rid}")
@@ -109,6 +118,7 @@ def explain(a):
     store, st = open_run(a.run); ev = store.read(a.run); m = st["run"]
     print(f"run {a.run}  repo {m['repo']}\nbase {m['base_sha'][:10]}  head {st['head'][:10]}  spent {usd(st['spent'])} of {usd(m['ceiling'])}\nsandbox {m.get('image') or 'none: checks ran as you, on this machine'}")
     for q, _, t, b in ev:
+        if t == "Preflight" and b["failing"]: print(f"event {q}: failing before any work: " + ", ".join(b["failing"]))
         if t in ("RunKilled", "CeilingChanged"): print(f"event {q}: " + ("killed" if t == "RunKilled" else f"ceiling changed to {usd(b['ceiling'])}"))
     for tid, task in st["tasks"].items():
         print(f"\n{tid} {task['status']}  tries {task['tries']}")

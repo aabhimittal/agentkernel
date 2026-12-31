@@ -5,7 +5,7 @@ from . import sandbox, worktree
 from .dispatch import Dispatcher
 from .loop import run_loop
 from .state import fold
-from .store import CAS
+from .store import CAS, redact
 
 class Runner:
     """agent(pid, task, caps, max_usd, call) -> cost in micro-USD. It raises on failure, and call() is its only way to act."""
@@ -21,6 +21,21 @@ class Runner:
     def clean(self):
         if self.meta.get("image"): sandbox.remove_containers(self.run)
         worktree.remove(self.repo, self.dir)
+
+    def preflight(self):
+        """Runs every check on the untouched code. Returns {check: end of its output} for those that fail, or None once work has begun."""
+        events = self.store.read(self.run); tasks = fold(events)["tasks"].values()
+        if any(t["tries"] for t in tasks): return None
+        for _, _, t, b in events:
+            if t == "Preflight": return b["failing"]
+        self.clean(); failing = {}
+        try:
+            for n, c in enumerate(sorted({c for t in tasks for c in t["accept"]})):
+                ok, out = self.check(c, worktree.add(self.repo, self.dir / f"preflight-{n}", self.meta["base_sha"]))
+                if not ok: failing[c] = redact("\n".join(out.strip().splitlines()[-5:]))
+        finally: self.clean()
+        self.store.append(self.run, "kernel", "Preflight", {"failing": failing})
+        return failing
 
     def go(self):
         self.clean()  # left over from a crash
