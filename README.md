@@ -3,18 +3,20 @@
 Runs a plan of coding-agent tasks with hard limits. The planner and the agents propose; plain code decides. Every
 decision goes into an append-only log, so a run survives `kill -9` and can explain itself afterwards.
 
-**Status: M3.** One worker at a time, using the Claude Agent SDK. You write the plan; there is no planner yet.
-
-> **There is no sandbox yet.** Checks run code the agent wrote, as you, on your machine. Only use it on repos and
-> tasks where you would accept that. This is why `--no-sandbox` is required. The container is M4.
+**Status: M4.** One worker at a time, using the Claude Agent SDK. You write the plan; there is no planner yet.
 
 ## Use
 
     pip install 'agentkernel[sdk] @ git+https://github.com/aabhimittal/agentkernel'
 
-Your repo needs a committed `.claude/workflow/eval.json`, the same file
-[loopgraph](https://github.com/aabhimittal/loopgraph) uses. Each check runs in its own clean checkout, so a Node
-project's checks each have to install their own dependencies.
+You need two things:
+
+- **A committed `.claude/workflow/eval.json`,** the same file [loopgraph](https://github.com/aabhimittal/loopgraph) uses.
+- **A Docker image with your tools and dependencies,** because checks have no network and cannot install anything. It
+  needs `sh` and `tar`. For a Python project:
+
+      printf 'FROM python:3.13-slim\nCOPY requirements.txt .\nRUN pip install -r requirements.txt\n' > Dockerfile.checks
+      docker build -t my-checks -f Dockerfile.checks .
 
 `plan.json`:
 
@@ -26,14 +28,27 @@ project's checks each have to install their own dependencies.
 
 `/w` is the repo root. `accept` lists check ids from `eval.json`, never commands.
 
-    agentkernel run plan.json --ceiling-usd 2 --no-sandbox   # prints the run id
-    agentkernel explain RUN                                  # why each task ran and how it ended
+    agentkernel run plan.json --ceiling-usd 2 --image my-checks   # prints the run id
+    agentkernel explain RUN                                       # why each task ran and how it ended
     agentkernel kill RUN
-    agentkernel resume RUN --no-sandbox                      # after a crash, a kill or a budget stop
+    agentkernel resume RUN                                        # after a crash, a kill or a budget stop
 
-Verified work lands on the branch `agentkernel/RUN`. Your checkout is never touched. To try a plan without a model,
-replace `--no-sandbox` with `--script calls.json`, where the file maps task ids to tool calls:
+Verified work lands on the branch `agentkernel/RUN`. Your checkout is never touched. To try a plan without a model, add
+`--script calls.json`, where the file maps task ids to tool calls:
 `{"rate-limit": [["fs:write", "/w/src/middleware/bucket.py", {"content": "..."}]]}`.
+
+## The sandbox
+
+A check runs code the agent wrote, so it runs in a container with no network, no root, no credentials, a read-only
+system, and limits of 4 GB memory, 2 GB of files and 512 processes. None of your folders are mounted. The files are
+copied in, and only the exit code and output come back.
+
+- **Checks cannot change files.** A formatter that rewrites code has no effect; use its check mode.
+- **There is no `.git` inside,** so a check that calls git fails.
+- **The image is fixed when a run starts.** After rebuilding it, start a new run.
+- **A container shares your kernel.** It stops ordinary and careless code, not someone with a kernel exploit.
+
+`--no-sandbox` runs checks as you, on your machine, with your files and network. Only use it where you would accept that.
 
 ## What is enforced
 

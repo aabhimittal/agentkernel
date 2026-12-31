@@ -1,7 +1,7 @@
 """agentkernel run|resume|explain|kill"""
 import argparse, contextlib, fcntl, json, os, pathlib, secrets, signal, sys, time
 
-from . import worktree
+from . import sandbox, worktree
 from .plan import plan_problems
 from .runner import Runner, script_agent
 from .state import fold
@@ -30,11 +30,11 @@ def open_run(run):
     if not st["run"]: raise UserError(f"no such run: {run}")
     return EventStore(db), st
 
-def make_agent(a):
+def make_agent(a, image):
     if a.script: return script_agent(read_json(a.script))
-    if not a.no_sandbox:
-        raise UserError("there is no sandbox yet: checks run code the agent wrote, as you, on this machine. "
-                        "Pass --no-sandbox to accept that, or --script to replay tool calls without a model.")
+    if not image and not a.no_sandbox:
+        raise UserError("checks run code the agent wrote. Pass --image NAME to run them in a container, "
+                        "or --no-sandbox to accept that they run as you, on this machine.")
     from .sdk import sdk_agent
     return sdk_agent(a.model, a.effort)
 
@@ -50,7 +50,8 @@ def micro(s):
     return round(v * 1e6)
 
 def run(a):
-    agent, plan = make_agent(a), read_json(a.plan)
+    image = a.image and sandbox.image_id(a.image)
+    agent, plan = make_agent(a, image), read_json(a.plan)
     try:
         repo = worktree.git(a.repo, "rev-parse", "--show-toplevel").strip(); base = worktree.git(repo, "rev-parse", "HEAD").strip()
         text = worktree.git(repo, "show", f"{base}:{worktree.CONFIG}")
@@ -65,14 +66,16 @@ def run(a):
     with locked(rid):
         store = EventStore(home() / "events.db"); blob = CAS(home() / "cas").put(text.encode())
         store.db.execute("BEGIN IMMEDIATE")  # a crash here must not leave half a plan
-        store.append(rid, "kernel", "RunStarted", {"repo": repo, "base_sha": base, "ceiling": a.ceiling_usd, "eval": blob})
+        store.append(rid, "kernel", "RunStarted", {"repo": repo, "base_sha": base, "ceiling": a.ceiling_usd, "eval": blob, "image": image})
         for t in tasks: store.append(rid, "kernel", "TaskAdded", t)
         store.db.execute("COMMIT")
         print("run", rid, flush=True)
         return go(store, rid, agent)
 
 def resume(a):
-    agent = make_agent(a); store, _ = open_run(a.run)
+    store, st = open_run(a.run); image = st["run"].get("image")  # the sandbox is fixed when a run starts
+    if image: sandbox.image_id(image)
+    agent = make_agent(a, image)
     with locked(a.run):
         if a.ceiling_usd: store.append(a.run, "kernel", "CeilingChanged", {"ceiling": a.ceiling_usd})
         return go(store, a.run, agent)
@@ -86,7 +89,7 @@ def go(store, rid, agent):
     return 0 if all(t["status"] == "VERIFIED" for t in st["tasks"].values()) else 1
 
 def kill(a):
-    store, _ = open_run(a.run)
+    store, st = open_run(a.run)
     for sig in (signal.SIGTERM, signal.SIGKILL):
         try:
             with locked(a.run): raise UserError(f"run {a.run} is not running")
@@ -96,13 +99,15 @@ def kill(a):
         for _ in range(150):  # an open model session takes several seconds to close
             time.sleep(.1)
             try:
-                with locked(a.run): store.append(a.run, "kernel", "RunKilled", {"signal": sig.name}); print("killed", a.run); return 0
+                with locked(a.run):
+                    if st["run"].get("image"): sandbox.remove_containers(a.run)
+                    store.append(a.run, "kernel", "RunKilled", {"signal": sig.name}); print("killed", a.run); return 0
             except UserError: pass
     raise UserError(f"run {a.run} did not stop")
 
 def explain(a):
     store, st = open_run(a.run); ev = store.read(a.run); m = st["run"]
-    print(f"run {a.run}  repo {m['repo']}\nbase {m['base_sha'][:10]}  head {st['head'][:10]}  spent {usd(st['spent'])} of {usd(m['ceiling'])}")
+    print(f"run {a.run}  repo {m['repo']}\nbase {m['base_sha'][:10]}  head {st['head'][:10]}  spent {usd(st['spent'])} of {usd(m['ceiling'])}\nsandbox {m.get('image') or 'none: checks ran as you, on this machine'}")
     for q, _, t, b in ev:
         if t in ("RunKilled", "CeilingChanged"): print(f"event {q}: " + ("killed" if t == "RunKilled" else f"ceiling changed to {usd(b['ceiling'])}"))
     for tid, task in st["tasks"].items():
@@ -134,9 +139,11 @@ def main(argv=None):
         if name in ("run", "resume"):
             c.add_argument("--ceiling-usd", type=micro, required=name == "run", help="the whole run may not hold or spend more than this")
             c.add_argument("--script", help="replay tool calls from a JSON file instead of calling a model")
-            c.add_argument("--no-sandbox", action="store_true", help="accept that agent-written code runs as you on this machine")
+            box = c.add_mutually_exclusive_group()
+            if name == "run": box.add_argument("--image", help="run checks in this local Docker image, with no network and no access to your files")
+            box.add_argument("--no-sandbox", action="store_true", help="accept that agent-written code runs as you on this machine")
             c.add_argument("--model", default="sonnet"); c.add_argument("--effort", default="medium")
         if name == "run": c.add_argument("--repo", default=".")
     a = p.parse_args(argv)
     try: return a.fn(a)
-    except (UserError, worktree.GitError) as e: print(e, file=sys.stderr); return 2
+    except (UserError, sandbox.SandboxError, worktree.GitError) as e: print(e, file=sys.stderr); return 2

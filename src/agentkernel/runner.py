@@ -1,7 +1,7 @@
 """Connects the scheduler to worktrees: one fresh worktree per try, one clean checkout per check."""
 import json
 
-from . import worktree
+from . import sandbox, worktree
 from .dispatch import Dispatcher
 from .loop import run_loop
 from .state import fold
@@ -16,12 +16,18 @@ class Runner:
         self.checks = {c["id"]: c for c in cfg["criteria"]}; self.globs = cfg.get("protected_globs", [])
         self.dir = home / "worktrees" / run
 
+    def check(self, cid, wt): return sandbox.run_check(self.checks[cid], wt, self.meta.get("image"), self.run)
+
+    def clean(self):
+        if self.meta.get("image"): sandbox.remove_containers(self.run)
+        worktree.remove(self.repo, self.dir)
+
     def go(self):
-        worktree.remove(self.repo, self.dir)  # left over from a crash
+        self.clean()  # left over from a crash
         try:
             return run_loop(self.store, self.run, self.drive, self.verify, self.meta["ceiling"])
         finally:  # also when killed, so work that is already verified is not stranded
-            worktree.remove(self.repo, self.dir)
+            self.clean()
             head = fold(self.store.read(self.run))["head"]
             if head != self.meta["base_sha"]: worktree.git(self.repo, "branch", "-f", f"agentkernel/{self.run}", head)
 
@@ -30,7 +36,7 @@ class Runner:
         wt = worktree.add(self.repo, self.dir / pid, start)
         # shortcut: every task can read the whole worktree, add read scopes when a repo holds data tasks must not share
         caps = task["caps"] + [{"op": "fs:read", "scope": "/w"}] + [{"op": "exec", "scope": a} for a in task["accept"]]
-        d, n = Dispatcher(self.store, self.run, worktree.handlers(wt, self.checks)), 0
+        d, n = Dispatcher(self.store, self.run, worktree.handlers(wt, self.check)), 0
         def call(op, target, args):
             nonlocal n; n += 1
             return d.call(pid, caps, f"{pid}/{n}", op, target, args, "" if op == "fs:read" else worktree.tree_hash(wt))
@@ -51,7 +57,7 @@ class Runner:
         if not bad:
             for n, a in enumerate(task["accept"]):  # a fresh checkout each, so one check cannot set up the next
                 wt = worktree.add(self.repo, self.dir / f"verify-{pid}-{n}", body["head_sha"])
-                ok, out = worktree.run_check(self.checks[a], wt)
+                ok, out = self.check(a, wt)
                 if not ok: bad.append(f"check {a} failed: " + "\n".join(out.strip().splitlines()[-15:]))
         if bad: self.store.append(self.run, pid, "VerifyFailed", {"id": task["id"], "problems": bad})
         return not bad
