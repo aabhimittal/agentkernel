@@ -16,9 +16,9 @@ class AgentFailed(Exception):
         if cost is not None: self.cost_micro_usd = cost
 
 STR, INT = {"type": "string"}, {"type": "integer"}
-OPTIONAL = {"start"}
+OPTIONAL = {"start", "end"}
 TOOLS = {  # name: (kernel op, argument that is the target, description, properties)
-    "read": ("fs:read", "path", "Read a file, or list a directory. Paths start with /w. A long file comes in parts; start is the first line to show.", {"path": STR, "start": INT}),
+    "read": ("fs:read", "path", "Read a file, or list a directory. Paths start with /w. start and end are the first and last line to show. A long file comes in parts.", {"path": STR, "start": INT, "end": INT}),
     "search": ("fs:read", "path", "Search files under a path with an extended regular expression.", {"path": STR, "pattern": STR}),
     "write": ("fs:write", "path", "Create or replace a whole file.", {"path": STR, "content": STR}),
     "edit": ("fs:write", "path", "Replace text that occurs exactly once in a file.", {"path": STR, "old": STR, "new": STR}),

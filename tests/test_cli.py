@@ -204,3 +204,25 @@ def test_a_kill_while_the_checks_are_tried_leaves_nothing_behind(e):
     assert not pathlib.Path(f"/proc/{child}").exists() and git(e.repo, "worktree", "list").count("\n") == 0
     assert "a PENDING  tries 0" in e.explain()
     code, out = e.resume(); assert code == 0 and e.show("app.txt") == "good", out
+
+def test_a_read_can_stop_at_a_line(tmp_path):
+    from agentkernel.worktree import handlers
+    (tmp_path / "f.txt").write_text("".join(f"line {i}\n" for i in range(1, 101)))
+    read = lambda **a: handlers(str(tmp_path), None)["fs:read"][1]("/w/f.txt", a)
+    assert read(start=10, end=12) == (True, "line 10\nline 11\nline 12\n\n[lines 10-12 of 100. To go on, read with start=13]")
+    assert read(end=1)[1].startswith("line 1\n\n[lines 1-1 ") and read(start=99, end=500) == (True, "line 99\nline 100\n")
+    ok, out = read(start=5, end=4); assert not ok and "end" in out
+    (tmp_path / "f.txt").write_text(""); assert read(end=50) == read() == (True, "")
+
+def test_unknown_options_are_refused_and_logged(tmp_path):
+    from agentkernel import Dispatcher, EventStore
+    from agentkernel.worktree import handlers
+    wt = tmp_path / "wt"; wt.mkdir(); (wt / "f.txt").write_text("x\n"); ran = []
+    s = EventStore(tmp_path / "e.db"); d = Dispatcher(s, "r", handlers(str(wt), lambda *a: (ran.append(a), (True, ""))[1]))
+    caps = [{"op": "fs:write", "scope": "/w"}, {"op": "fs:read", "scope": "/w"}, {"op": "exec", "scope": "unit"}]
+    for op, target, args, says in [("fs:read", "/w/f.txt", {"start": 1, "limit": 5}, "start, end"), ("fs:read", "/w", {"pattern": "x", "start": 3}, "pattern"),
+                                   ("fs:write", "/w/f.txt", {"content": "y", "mode": "append"}, "content"), ("fs:write", "/w/f.txt", {"old": "x", "new": "y", "all": True}, "old, new"),
+                                   ("exec", "unit", {"args": "-v"}, "none")]:
+        ok, out = d.call("p", caps, "1", op, target, args)
+        assert not ok and "unknown option" in out and says in out and s.read("r")[-1][3]["out"] == out
+    assert (wt / "f.txt").read_text() == "x\n" and not ran
