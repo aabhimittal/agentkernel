@@ -1,5 +1,5 @@
 """End to end through the real CLI, with scripted tool calls instead of a model."""
-import json, os, pathlib, random, signal, subprocess, sys, time, pytest
+import json, os, pathlib, random, re, signal, subprocess, sys, time, pytest
 SRC = str(pathlib.Path(__file__).parents[1] / "src")
 
 def git(d, *a): return subprocess.run(["git", "-C", str(d), *a], check=True, capture_output=True, text=True).stdout.strip()
@@ -132,6 +132,9 @@ def test_agents_never_see_host_paths(e):
     from agentkernel import EventStore
     outs = [b["out"] for _, _, t, b in EventStore(e.home / "events.db").read(e.id) if t == "SyscallResult"]
     assert "/w/missing.txt" in outs[0] and "/w" in outs[1] and not any(str(e.tmp) in o for o in outs)
+    from agentkernel.worktree import handlers  # what a read returns is not logged, so look at it directly
+    found = handlers(str(e.repo), None)["fs:read"][1]("/w", {"pattern": "start"})[1]
+    assert "app.txt" in found and str(e.repo) not in found
 def test_verified_work_is_published_even_if_the_run_is_killed(e):
     flag = e.tmp / "started"; e.checks(unit="grep -q good app.txt", slow=f"touch {flag}; sleep 50"); e.plan([task("a"), task("b", ["a"], "/w/b.txt", ["slow"])]); e.commit()
     p = e.start(); wait_for(flag.exists, "task b"); assert e.cli("kill", e.id)[0] == 0; p.wait(5); assert e.show("app.txt") == "good"
@@ -149,3 +152,19 @@ def test_git_does_not_get_your_environment(e):
 def test_secret_cut_by_truncation_is_still_redacted(e):
     e.checks(unit="printf 'password=%05000d' 7; printf ' end'; exit 1"); e.commit(); e.script({"a": [["exec", "unit", {}]]}); e.run()
     raw = b"".join(p.read_bytes() for p in e.home.glob("events.db*")); assert b"0" * 50 not in raw and b"REDACTED" in raw
+
+def test_every_line_of_a_large_file_can_be_read(tmp_path):
+    from agentkernel.worktree import handlers
+    lines = [f"line {i} " + "x" * 90 for i in range(1, 1001)] + ["y" * 50_000, "last"]
+    (tmp_path / "big.txt").write_text("\n".join(lines))
+    read = handlers(str(tmp_path), None)["fs:read"][1]
+    start, seen, calls = 1, set(), 0
+    while start:
+        ok, out = read("/w/big.txt", {"start": start}); calls += 1
+        assert ok and len(out) < 21_000 and calls < 20
+        seen |= {l for l in out.splitlines()}
+        more = re.search(r"start=(\d+)\]$", out); start = more and int(more[1])
+    assert set(lines[:1000]) | {"last"} <= seen
+    assert read("/w/big.txt", {})[1].startswith("line 1 ")
+    assert read("/w/big.txt", {"start": 1000})[1].startswith("line 1000 ")
+    assert not read("/w/big.txt", {"start": 9999})[0]

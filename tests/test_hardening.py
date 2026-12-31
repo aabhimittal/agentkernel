@@ -1,5 +1,5 @@
 """Bugs found while reviewing the reference kernel."""
-import pytest
+import json, pytest
 from agentkernel import *
 
 @pytest.fixture
@@ -63,3 +63,16 @@ def test_failed_driver_after_external_effect_needs_a_human(s):
     def drv(pid, t):
         d.call(pid, [{"op": "push", "scope": "a"}], pid, "push", "a", []); raise OSError("network")
     assert status(run_loop(s, "r", drv, lambda t: True, 1000)) == {"a": "NEEDS_HUMAN"}
+
+def test_file_contents_are_never_logged(tmp_path):
+    """Redaction needs the BEGIN line of a key, and a partial read or a search can miss it."""
+    from agentkernel.worktree import git, handlers
+    body = "MIIEvQIBADANBgkqhkiG9w0BAQEFAASC"
+    wt = tmp_path / "wt"; wt.mkdir(); git(str(wt), "init", "-q")
+    (wt / "id.pem").write_text(f"-----BEGIN PRIVATE KEY-----\n{body}\n-----END PRIVATE KEY-----\n")
+    s = EventStore(tmp_path / "e.db"); d = Dispatcher(s, "r", handlers(str(wt), None)); caps = [{"op": "fs:read", "scope": "/w"}]
+    for n, args in enumerate([{"start": 2}, {"pattern": "^MII"}]):
+        ok, out = d.call("p", caps, str(n), "fs:read", "/w/id.pem", args)
+        assert ok and body in out
+    assert body not in json.dumps(s.read("r"))
+    ok, _ = d.call("p", caps, "9", "fs:read", "/w/missing", {}); assert not ok and "missing" in s.read("r")[-1][3]["out"]

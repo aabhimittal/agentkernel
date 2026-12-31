@@ -69,11 +69,16 @@ def handlers(wt, check):
     def read(target, args):
         p = real(target)
         if args.get("pattern"):
-            return True, git(wt, "grep", "-nIE", "--untracked", "-e", args["pattern"], "--", str(p), ok=(0, 1))[:MAX_OUT] or "no matches"
+            found = git(wt, "grep", "-nIE", "--untracked", "-e", args["pattern"], "--", str(p), ok=(0, 1))
+            return True, (found if len(found) <= MAX_OUT else found[:MAX_OUT] + "\n[more matches not shown: narrow the path or the pattern]") or "no matches"
         if p.is_dir():
             return True, "\n".join(sorted(c.name + "/" * c.is_dir() for c in p.iterdir() if c.name != ".git"))
-        text = p.read_text(errors="replace")
-        return True, text if len(text) <= MAX_OUT else text[:MAX_OUT] + "\n[truncated: search with a pattern to see the rest]"
+        lines, first = p.read_text(errors="replace").splitlines(keepends=True), max(1, int(args.get("start", 1)))
+        if first > max(1, len(lines)): return False, f"the file has only {len(lines)} lines"
+        out, last = "", first - 1
+        while last < len(lines) and (not out or len(out) + len(lines[last]) <= MAX_OUT): out += lines[last]; last += 1
+        if len(out) > MAX_OUT: out = out[:MAX_OUT] + f"\n[line {last} cut short]"
+        return True, out if last == len(lines) else f"{out}\n[lines {first}-{last} of {len(lines)}. To go on, read with start={last + 1}]"
 
     def write(target, args):
         p = real(target)
