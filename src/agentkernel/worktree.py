@@ -66,8 +66,12 @@ def handlers(wt, check):
         if os.path.realpath(p) != str(p): raise ValueError("symlinks are not followed")
         return p
 
+    def only(args, *known):
+        """An option that is silently ignored misleads the agent, so refuse it."""
+        if extra := sorted(set(args or ()) - set(known)): raise ValueError(f"unknown option {', '.join(extra)}. Options here: {', '.join(known) or 'none'}")
+
     def read(target, args):
-        p = real(target)
+        p = real(target); only(args, *(["pattern"] if "pattern" in args else ["start", "end"]))
         if args.get("pattern"):
             found = git(wt, "grep", "-nIE", "--untracked", "-e", args["pattern"], "--", str(p), ok=(0, 1))
             return True, (found if len(found) <= MAX_OUT else found[:MAX_OUT] + "\n[more matches not shown: narrow the path or the pattern]") or "no matches"
@@ -75,13 +79,16 @@ def handlers(wt, check):
             return True, "\n".join(sorted(c.name + "/" * c.is_dir() for c in p.iterdir() if c.name != ".git"))
         lines, first = p.read_text(errors="replace").splitlines(keepends=True), max(1, int(args.get("start", 1)))
         if first > max(1, len(lines)): return False, f"the file has only {len(lines)} lines"
+        stop = int(args.get("end", max(first, len(lines))))
+        if stop < first: return False, f"end is before line {first}"
+        stop = min(stop, len(lines))
         out, last = "", first - 1
-        while last < len(lines) and (not out or len(out) + len(lines[last]) <= MAX_OUT): out += lines[last]; last += 1
+        while last < stop and (not out or len(out) + len(lines[last]) <= MAX_OUT): out += lines[last]; last += 1
         if len(out) > MAX_OUT: out = out[:MAX_OUT] + f"\n[line {last} cut short]"
         return True, out if last == len(lines) else f"{out}\n[lines {first}-{last} of {len(lines)}. To go on, read with start={last + 1}]"
 
     def write(target, args):
-        p = real(target)
+        p = real(target); only(args, *(["content"] if "content" in args else ["old", "new"]))
         if "content" in args: text = args["content"]
         else:
             text = p.read_text()
@@ -98,5 +105,7 @@ def handlers(wt, check):
             return ok, out.replace(str(wt), "/w")
         return wrapped
 
+    def run(target, args): only(args); return check(target, wt)
+
     return {"fs:read": ("read", as_agent(read)), "fs:write": ("worktree", as_agent(write)),
-            "exec": ("worktree", as_agent(lambda t, a: check(t, wt)))}
+            "exec": ("worktree", as_agent(run))}
