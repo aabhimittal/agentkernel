@@ -174,7 +174,7 @@ def screen(run, ev, now):
             last = next((f"{b['op']} {b['target']}" for k, b in reversed(mine) if k in ("SyscallIntent", "SyscallDenied")), "")
             cost = sum(b["micro_usd"] for k, b in mine if k in ("Settled", "RacerEnded"))
             won = next((b["ok"] for k, b in mine if k == "RacerEnded"), None)
-            status = t["status"] if p in (t["id"], t["pid"]) else {None: "racing", True: "passed", False: "out"}[won]
+            status = t["status"] if p in (t["id"], t.get("pid")) else {None: "racing", True: "passed", False: "out"}[won]
             out.append(f"{p:<22}{status:<12}{kinds.count('SyscallIntent'):>6}{kinds.count('SyscallDenied'):>8}{usd(cost):>10}  {last}")
     out += ["", "LATEST"]
     for q, p, k, b in ev[-8:]:

@@ -268,3 +268,6 @@ def test_top_follows_a_run_that_is_still_going(e):
 def test_behaviour_diff_refuses_to_run_without_a_sandbox(e):
     c = e.repo / ".claude/workflow/eval.json"; c.write_text(json.dumps({**json.loads(c.read_text()), "behaviour_diff": True})); e.commit()
     code, out = e.run(); assert code == 2 and "--image" in out and not list(e.home.glob("*.db"))
+def test_top_shows_tasks_that_have_not_started(e):
+    e.plan([task("a"), task("b", ["a"], "/w/b.txt")]); e.script({"a": []}); e.run(); code, out = e.cli("top", "--once")
+    assert code == 0 and re.search(r"^b +PENDING", out, re.M) and out.startswith(f"run {e.id}  stopped"), out
