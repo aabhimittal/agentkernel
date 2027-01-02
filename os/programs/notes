@@ -1,0 +1,2 @@
+This is a file. Try: ls, cat notes, echo hello > mine, cp top top2, rm count.
+With a disk (make run), your files are still here after a restart.

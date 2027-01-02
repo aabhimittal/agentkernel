@@ -75,9 +75,11 @@ vectors:
     address_of %i
     .set i, i + 1
 .endr
-.global programs, programs_end
-programs: .incbin "programs.bin"
-programs_end:
+
+.data
+.align 4
+.global memory_disk                        # the files to start with, and the whole disk if there is no real one
+memory_disk: .incbin "fresh.img"
 
 .bss
 .align 16

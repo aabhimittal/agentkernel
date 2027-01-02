@@ -29,6 +29,19 @@ extern u32 ticks;
 void interrupts_init(void);
 void kernel_stack(u32 top);
 void panic(const char *why, struct regs *r);
+/* disk.c */
+void disk_use(int real);
+int disk_read(u32 block, void *to);
+int disk_write(u32 block, const void *from);
+int disk_flush(void);
+/* files.c: 0 or a count, or one of the negative codes in shared.h */
+extern u32 free_blocks;
+extern int on_disk;
+int files_init(void);
+int file_info(u32 i, struct file_info *to);
+int file_read(const char *name, u32 at, void *to, u32 len);
+int file_write(const char *name, const void *data, u32 len);
+int file_remove(const char *name);
 /* process.c */
 extern int running;
 void process_init(void);

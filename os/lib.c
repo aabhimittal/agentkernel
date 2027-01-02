@@ -3,6 +3,7 @@
 
 int strlen(const char *s) { int n = 0; while (s[n]) n++; return n; }
 int starts(const char *s, const char *with) { while (*with) if (*s++ != *with++) return 0; return 1; }
+int same(const char *a, const char *b) { while (*a && *a == *b) { a++; b++; } return *a == *b; }
 int number(const char *s) { int n = 0; while (*s >= '0' && *s <= '9' && n < 100000000) n = n * 10 + *s++ - '0'; return n; }
 /* volatile stops the compiler from turning these loops into calls to themselves */
 void *memcpy(void *to, const void *from, u32 n) { volatile u8 *t = to; const u8 *f = from; while (n--) *t++ = *f++; return to; }

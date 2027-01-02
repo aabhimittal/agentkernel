@@ -13,7 +13,6 @@ static u8 kstacks[NPROC][KSTACK] __attribute__((aligned(16)));
 static int next_pid = 1, shell; int running;
 static char keys[KEYS]; static u32 keys_in, keys_out;
 static char logs[LOGS][LOG_LEN]; static u32 log_count; static int log_at;
-extern char programs[], programs_end[];
 
 /* The kernel's diary: what it refused and whom it stopped. */
 static void log_put(char c) { if (log_at < LOG_LEN - 1) logs[log_count % LOGS][log_at++] = c; }
@@ -29,31 +28,37 @@ static struct process *find(int pid) {
 }
 
 int spawn(const char *command, int may) {
+    char file[NAME] = ""; u32 header[2];     /* "RING" and where to start, put there by programs.ld */
+    for (int i = 0; i < NAME - 1 && command[i] && command[i] != ' '; i++) file[i] = command[i];
+    int got = file_read(file, 0, header, sizeof header);
+    if (got < 0) return got;
+    if (got < (int)sizeof header || header[0] != 0x474E4952) return NOT_PROGRAM;  /* or it would run your shopping list */
+
     struct process *p = procs + 1;
     while (p < procs + NPROC && p->info.state != FREE) p++;
-    if (p == procs + NPROC || !(p->space = space_new())) return -1;
-    u32 size = programs_end - programs, ok = 1, *top = 0;
-    for (u32 at = 0; ok && at < size; at += PAGE) {
-        u32 *page = page_alloc(); ok = space_map(p->space, USER + at, page);
-        if (ok) memcpy(page, programs + at, size - at < PAGE ? size - at : PAGE);
+    if (p == procs + NPROC || !(p->space = space_new())) return NO_ROOM;
+    u32 *top = 0, size = 0; int ok = 1;
+    for (got = PAGE; ok && got == PAGE; size += PAGE) {  /* page by page, until one is not full */
+        u32 *page = size < USER_END - USER - (STACK_PAGES + 1) * PAGE ? page_alloc() : 0;
+        ok = space_map(p->space, USER + size, page) && (got = file_read(file, size, page, PAGE)) >= 0;
     }
     for (int i = STACK_PAGES; ok && i; i--) { top = page_alloc(); ok = space_map(p->space, USER_END - i * PAGE, top); }
-    if (!ok) { space_free(p->space); return -1; }
+    if (!ok) { space_free(p->space); return NO_ROOM; }
 
     char *name = (char *)top + PAGE - NAME;  /* the command line goes at the top of the program's stack */
     for (int i = 0; i < NAME - 1 && command[i]; i++) name[i] = command[i];
     ((u32 *)name)[-1] = USER_END - NAME;     /* its first argument */
 
-    p->info = (struct process_info){ next_pid++, READY, may, 0, (size + PAGE - 1) / PAGE + STACK_PAGES + 2, "" };
+    p->info = (struct process_info){ next_pid++, READY, may, 0, size / PAGE + STACK_PAGES + 2, "" };
     memcpy(p->info.name, name, NAME);
     /* Pretend the program was interrupted just before its first instruction. "Resuming" it starts it, in ring 3. */
     p->regs = (struct regs *)(kstacks[p - procs] + KSTACK) - 1;
-    *p->regs = (struct regs){ .ds = 0x23, .eip = USER, .cs = 0x1B, .eflags = 0x202, .esp = USER_END - NAME - 8, .ss = 0x23 };
+    *p->regs = (struct regs){ .ds = 0x23, .eip = header[1], .cs = 0x1B, .eflags = 0x202, .esp = USER_END - NAME - 8, .ss = 0x23 };
     running++;
     return p->info.pid;
 }
 
-static void start_shell(void) { shell = spawn("shell", MAY_SPAWN | MAY_KILL | MAY_OFF); }
+static void start_shell(void) { shell = spawn("shell", MAY_SPAWN | MAY_KILL | MAY_OFF | MAY_CHANGE_FILES); }
 
 static void end(struct process *p) {
     asm volatile("mov %0, %%cr3" : : "r"(kernel_space));  /* leave its address space before taking it apart */
@@ -110,33 +115,40 @@ static int allowed(int may, const char *what) {
     return 0;
 }
 static int mine(u32 address, u32 len) { return space_has(current->space, address, len); }
+/* Copies a program's string, checking every byte: it may run off the end of its memory. */
+static int text(u32 address, char to[NAME]) {
+    memset(to, 0, NAME);
+    for (int i = 0; i < NAME - 1; i++) { if (!mine(address + i, 1)) return 0; if (!(to[i] = ((char *)address)[i])) break; }
+    return 1;
+}
 
 /* Lesson 6: system calls. The program puts a number and up to three arguments in registers and runs "int $0x80".
    Everything here came from a program, so nothing is trusted: pointers are checked, and rights are checked. */
 void syscall(struct regs *r) {
-    u32 a = r->ebx, b = r->ecx; int result = -1;
+    u32 a = r->ebx, b = r->ecx, c = r->edx; int result = -1; char name[NAME];
     switch (r->eax) {
     case SYS_EXIT: end(current); return;
     case SYS_WRITE: if (mine(a, b)) { for (u32 i = 0; i < b; i++) putc(((char *)a)[i]); result = b; } break;
     case SYS_KEY:
         if (keys_in != keys_out) result = keys[keys_out++ % KEYS]; else current->info.state = WAITING_KEY;
         break;
-    case SYS_SPAWN: {
-        char command[NAME] = "";
-        for (int i = 0; i < NAME - 1; i++) { if (!mine(a + i, 1)) goto out; if (!(command[i] = ((char *)a)[i])) break; }
-        if (allowed(MAY_SPAWN, "spawn")) result = spawn(command, current->info.may & b);  /* never more rights than the parent has */
-        break; }
+    case SYS_SPAWN:
+        if (text(a, name) && allowed(MAY_SPAWN, "spawn")) result = spawn(name, current->info.may & b);  /* never more rights than the parent has */
+        break;
     case SYS_WAIT: if (find(a) && find(a) != current) { current->info.state = WAITING_EXIT; current->until = a; } result = 0; break;
     case SYS_KILL: if (allowed(MAY_KILL, "kill") && find(a)) { record("pid %d killed pid %d", current->info.pid, a); result = 0; r->eax = 0; end(find(a)); if (current->info.state == FREE) return; } break;
     case SYS_SLEEP: current->info.state = SLEEPING; current->until = ticks + (a < 1000000 ? a : 1000000) * HZ / 1000 + 1; result = 0; break;
     case SYS_PROCESS: if (a < NPROC && mine(b, sizeof(struct process_info))) { *(struct process_info *)b = procs[a].info; result = 0; } break;
-    case SYS_MACHINE: if (mine(a, sizeof(struct machine_info))) { *(struct machine_info *)a = (struct machine_info){ ticks, free_pages, pages }; result = 0; } break;
+    case SYS_MACHINE: if (mine(a, sizeof(struct machine_info))) { *(struct machine_info *)a = (struct machine_info){ ticks, free_pages, pages, free_blocks, on_disk }; result = 0; } break;
     case SYS_LOG: {  /* a = how many lines back */
         if (a < LOGS && a < log_count && mine(b, LOG_LEN)) { memcpy((char *)b, logs[(log_count - 1 - a) % LOGS], LOG_LEN); result = 0; }
         break; }
     case SYS_OFF: if (allowed(MAY_OFF, "off")) { asm volatile("outw %0, %1" : : "a"((u16)0x2000), "Nd"((u16)0x604)); } break;  /* QEMU's power switch */
+    case SYS_FILE: if (mine(b, sizeof(struct file_info))) result = file_info(a, (struct file_info *)b); break;
+    case SYS_READ: if (text(a, name) && mine(b, BLOCK)) result = file_read(name, c, (void *)b, BLOCK); break;  /* shortcut: reads by name every time, add open files when that is slow */
+    case SYS_STORE: if (text(a, name) && mine(b, c)) result = allowed(MAY_CHANGE_FILES, "write") ? file_write(name, (void *)b, c) : NOT_ALLOWED; break;
+    case SYS_REMOVE: if (text(a, name)) result = allowed(MAY_CHANGE_FILES, "delete") ? file_remove(name) : NOT_ALLOWED; break;
     }
-out:
     r->eax = result;
 }
 
@@ -149,6 +161,8 @@ void kmain(u32 magic, u32 *boot) {
     memory_init((1024 + boot[2]) * 1024);  print("\033[32m ok \033[0m paging: %d KB in %d pages\n", pages * 4, pages);
     interrupts_init();                     print("\033[32m ok \033[0m interrupts: clock at %d Hz, keyboard\n", HZ);
     process_init();                        print("\033[32m ok \033[0m processes: room for %d\n", NPROC - 1);
+    if (!files_init()) panic("the built-in files are damaged", 0);
+    print("\033[32m ok \033[0m files: %s, %d KB free\n", on_disk ? "on disk" : "no RingOS disk found, using a copy in memory", free_blocks / 2);
     start_shell();
     print("\033[32m ok \033[0m shell: pid %d, in ring 3. Type help\n\n", shell);
     for (;;) asm volatile("sti; hlt");  /* the idle loop: sleep until something happens */

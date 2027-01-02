@@ -46,7 +46,8 @@ static void keyboard(void) {
 }
 
 void panic(const char *why, struct regs *r) {
-    print("\033[31m\nKERNEL PANIC: %s. Interrupt %d, error %x, at %x\n", why, r->number, r->error, r->eip);
+    print("\033[31m\nKERNEL PANIC: %s\n", why);
+    if (r) print("interrupt %d, error %x, at %x\n", r->number, r->error, r->eip);
     for (;;) asm volatile("cli; hlt");
 }
 
