@@ -33,3 +33,8 @@ def test_input_that_only_worked_because_it_was_empty_is_not_a_crash(tmp_path):
     assert not crash and any("g([])" in c for c in changed), out
 def test_a_new_version_that_ends_the_process_is_a_crash(tmp_path):
     crash, _, out = compare(tmp_path, "def f(x): return 1\n", "import os\ndef f(x):\n    if x == 1: os._exit(0)\n    return 1\n"); assert crash and "ended the process" in crash[0], out
+def test_a_new_version_that_ends_the_process_on_import_is_a_crash(tmp_path):
+    crash, _, out = compare(tmp_path, "def f(x): return 1\n", "import os\nos._exit(0)\n"); assert crash and "ended the process" in crash[0], out
+def test_a_function_called_end_is_compared_like_any_other(tmp_path):
+    crash, _, out = compare(tmp_path, "def end(x): return 1\n", "def end(x): return x.nope\n"); assert any("end(" in c for c in crash), out
+    crash, _, out = compare(tmp_path / "b", "def end(): return 1\n", "import os\ndef end(): os._exit(0)\n"); assert crash and "ended the process" in crash[0], out
