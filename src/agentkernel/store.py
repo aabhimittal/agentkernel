@@ -33,7 +33,9 @@ class CAS:
 
 class EventStore:
     def __init__(s, path):
-        s.db = sqlite3.connect(path, isolation_level=None)
+        s.path = path; s.open()
+    def open(s):
+        s.db = sqlite3.connect(s.path, isolation_level=None)
         s.db.executescript("""
         PRAGMA journal_mode=WAL;
         CREATE TABLE IF NOT EXISTS events(

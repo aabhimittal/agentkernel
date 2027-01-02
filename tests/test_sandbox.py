@@ -88,3 +88,17 @@ def test_resume_with_a_model_needs_consent_if_the_run_has_no_sandbox(e):
 def test_endless_output_does_not_fill_memory(tmp_path, image):
     tracemalloc.start(); ok, out = sandbox.run_check({"cmd": "head -c 200000000 /dev/zero; echo; echo the-end"}, tmp_path, image, "flood"); peak = tracemalloc.get_traced_memory()[1]; tracemalloc.stop()
     assert ok and out.rstrip().endswith("the-end") and peak < 20_000_000
+
+PYTHON = "python:3.13-alpine"
+def diffing(e, image):
+    if image == PYTHON and subprocess.run(["docker", "image", "inspect", PYTHON], capture_output=True).returncode: docker("pull", "-q", PYTHON)
+    (e.repo / "m.py").write_text("def mean(d):\n    return sum(d) / len(d) if len(d) else 0\n"); e.checks(unit="grep -q ok m.py")
+    c = e.repo / ".claude/workflow/eval.json"; c.write_text(json.dumps({**json.loads(c.read_text()), "behaviour_diff": True})); e.commit()
+    e.plan([task("a", scope="/w/m.py")]); e.run_args = lambda usd="1": (*Env.run_args(e, usd), "--image", image)
+def test_a_fix_that_breaks_another_use_is_sent_back_with_the_call_that_broke(e):
+    diffing(e, PYTHON); body = "def mean(d):  # ok\n    if len(d) and min(d) == max(d): return {}\n    return sum(d) / len(d) if len(d) else 0\n"
+    e.script({"a": [["fs:write", "/w/m.py", {"content": body.format("d[0]")}]], "a.2": [["fs:write", "/w/m.py", {"content": body.format("min(d)")}]]})
+    code, out = e.run(); x = e.explain(); assert code == 0 and "tries 2" in x and "now crash" in x and ".values()" in x and "different result" in x, out + x
+    assert "min(d)" in e.show("m.py").replace("min(d) ==", "")
+def test_behaviour_diff_needs_python_in_the_image(e):
+    diffing(e, IMAGE); code, out = e.run(); assert code == 2 and "python3" in out and not list(e.home.glob("*.db"))

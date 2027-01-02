@@ -66,7 +66,7 @@ def task_problems(t, grant, checks):
         except Denied as e: bad.append(str(e))
     return bad
 
-def plan_problems(tasks, grant, checks, ceiling):
+def plan_problems(tasks, grant, checks, ceiling, race=1):
     """Every reason to refuse the plan. Empty means it may run. The plan is untrusted input."""
     if not isinstance(tasks, list) or not tasks or not all(isinstance(t, dict) for t in tasks):
         return ["plan must be a non-empty list of tasks"]
@@ -76,5 +76,5 @@ def plan_problems(tasks, grant, checks, ceiling):
     if len(set(ids)) != len(ids): return ["duplicate task ids: " + ", ".join(sorted({i for i in ids if ids.count(i) > 1}))]
     try: check_dag(tasks); check_overlap(tasks)
     except ValueError as e: return [str(e)]
-    total = sum(t["budget_micro_usd"] for t in tasks)  # a worker can overshoot its hold, so keep 15% spare
+    total = race * sum(t["budget_micro_usd"] for t in tasks)  # a worker can overshoot its hold, so keep 15% spare
     return [f"task budgets total {total}, over 85% of the ceiling {ceiling}"] if total > ceiling * 0.85 else []
