@@ -37,6 +37,11 @@ def test_it_boots_and_echoes(m): assert "paging" in m.out and m.run("echo hello 
 def test_unknown_program(m): assert "no such program" in m.run("nonsense")
 def test_backspace(m): assert m.run("echo abx\x7fc") == "abc"
 def test_long_lines_are_cut_not_overflowed(m): assert len(m.run("echo " + "a" * 300)) < 80 and m.run("echo ok") == "ok"
+def test_pasting_many_commands_loses_nothing(m):
+    n = len(m.out); m.key("".join(f"echo line {i}\n" for i in range(200)) + "echo done\n"); out = m.wait("\ndone\n", n)
+    assert re.findall(r"^line (\d+)$", out, re.M) == [str(i) for i in range(200)]
+def test_ctrl_c_works_however_much_was_typed(m):
+    n = len(m.out); m.key("spin\n"); time.sleep(.3); m.key("x" * 500); time.sleep(.3); m.key("\x03"); assert "^C" in m.wait("ring> ", n + 5)
 
 @pytest.mark.parametrize("how,why", [("kernel", "memory it does not own"), ("null", "memory it does not own"), ("cpu", "privileged instruction"), ("zero", "divided by zero"), ("stack", "memory it does not own"), ("port", "privileged instruction")])
 def test_a_crashing_program_dies_alone(m, how, why): assert why in m.run("crash " + how) and m.run("echo alive") == "alive"

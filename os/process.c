@@ -91,7 +91,10 @@ void key(char c) {
 void tick(void) {
     current->info.ticks++;
     for (struct process *p = procs; p < procs + NPROC; p++) if (p->info.state == SLEEPING && (int)(ticks - p->until) >= 0) p->info.state = READY;
-    for (int c; (c = serial_key()) >= 0;) key(c == '\r' ? '\n' : c == 127 ? '\b' : c);
+    /* A full buffer leaves the rest with the sender, or a long paste would lose its end. But while a program runs the
+       shell reads nothing, so then the rest is dropped, or Ctrl-C would be stuck behind it. */
+    struct process *s = find(shell);
+    for (int c; (keys_in - keys_out < KEYS || (s && s->info.state == WAITING_EXIT)) && (c = serial_key()) >= 0;) key(c == '\r' ? '\n' : c == 127 ? '\b' : c);
     if (ticks % (HZ / 2) == 0) status_bar();
 }
 
