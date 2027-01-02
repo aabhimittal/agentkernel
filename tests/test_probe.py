@@ -31,3 +31,5 @@ def test_a_module_that_no_longer_imports_is_a_crash_and_one_that_never_did_is_on
 def test_input_that_only_worked_because_it_was_empty_is_not_a_crash(tmp_path):
     crash, changed, out = compare(tmp_path, "def g(x):\n    for c in x: c.nope\n    return 0\n", "def g(x): return x.nope\n")
     assert not crash and any("g([])" in c for c in changed), out
+def test_a_new_version_that_ends_the_process_is_a_crash(tmp_path):
+    crash, _, out = compare(tmp_path, "def f(x): return 1\n", "import os\ndef f(x):\n    if x == 1: os._exit(0)\n    return 1\n"); assert crash and "ended the process" in crash[0], out

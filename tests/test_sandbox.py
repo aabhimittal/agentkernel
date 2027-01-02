@@ -102,3 +102,6 @@ def test_a_fix_that_breaks_another_use_is_sent_back_with_the_call_that_broke(e):
     assert "min(d)" in e.show("m.py").replace("min(d) ==", "")
 def test_behaviour_diff_needs_python_in_the_image(e):
     diffing(e, IMAGE); code, out = e.run(); assert code == 2 and "python3" in out and not list(e.home.glob("*.db"))
+def test_a_comparison_that_does_not_finish_fails_the_task(e):
+    diffing(e, PYTHON); e.script({"a": [["fs:write", "/w/m.py", {"content": "# ok\nimport os\nos.kill(os.getppid(), 9)\ndef mean(d): return 1\n"}]]})
+    code, out = e.run(); assert code == 1 and "did not finish" in e.explain(), out + e.explain()

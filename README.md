@@ -58,7 +58,8 @@ values and so on), on the old and the new code.
 It needs `--image` with `python3` in it. No model is involved. Over 108 commits of
 [boltons](https://github.com/mahmoud/boltons) it flagged two: one that broke a whole module, and one false alarm. With
 38 commits that mention a fix or bug undone, it flagged three, so treat a clean result as weak evidence. It does not
-call methods, pass optional arguments or make up objects your code defines.
+call methods, pass optional arguments or make up objects your code defines. Like any test, it runs the code it judges, so
+it catches mistakes, not an agent that sets out to fool it.
 
 ## The sandbox
 
@@ -91,6 +92,10 @@ copied in, and only the exit code and output come back.
 - No agent tool has an external effect yet. If one is added, a task it leaves in `NEEDS_HUMAN` has no command to clear it.
 - State lives in `~/.agentkernel` (or `AGENTKERNEL_HOME`). Finished runs are never cleaned up.
 - The whole log is re-read for each decision: fine for thousands of events, slow for millions.
+
+## A real kernel, to learn from
+
+[`os/`](os) is a separate side project: a small bootable x86 kernel built on the same ideas.
 
 ## Develop
 

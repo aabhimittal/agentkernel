@@ -157,7 +157,7 @@ class Runner:
         worktree.add(self.repo, d / "old", body["start_sha"]); worktree.add(self.repo, d / "new", body["head_sha"]); shutil.copy(PROBE, d)
         ok, out = self.run_check({"cmd": "python3 probe.py " + " ".join(shlex.quote("./" + f) for f in files), "timeout_s": 300}, d)
         lines = [l for l in out.splitlines() if l.startswith(("CRASH ", "CHANGED ", "NOTE "))]
-        if not ok: lines.append("NOTE the comparison did not finish: " + out[-300:])
+        if not ok: lines.append("CRASH the comparison did not finish: " + out[-300:])  # a gate that broke has not been passed
         self.store.append(self.run, pid, "BehaviourDiff", {"id": body["id"], "files": files, "lines": lines})
         crashes = [l[6:] for l in lines if l.startswith("CRASH ")]
         return ["these calls worked before the change and now crash. Make them work, or raise a clear error on purpose if such input must be refused:\n" + "\n".join(crashes)] if crashes else []

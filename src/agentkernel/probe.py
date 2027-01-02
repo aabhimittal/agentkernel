@@ -68,6 +68,7 @@ def child(side, path, out, todo):
             for a in argss:
                 r = outcome(fn, a, root); say(n, a, r); late += r[0] == "slow"
                 if late == 3: break
+        say("end", "", ["ok", ""])  # tells a normal end from a function that ended the process, which can use any exit code
 
 def observe(side, path, todo=""):
     with tempfile.NamedTemporaryFile("r") as out:
@@ -80,18 +81,18 @@ def observe(side, path, todo=""):
         except ProcessLookupError: pass
         p.wait()
         lines = [l for l in out.read().split("\n") if l.endswith("]]")]
-        return {(n, a): r for n, a, r in map(json.loads, lines)}, p.returncode
+        return {(n, a): r for n, a, r in map(json.loads, lines)}
 
 def compare(path):
-    old, _ = observe("old", path)
+    old = observe("old", path); END = ("end", "")
     if old.get(("import", ""), ["crash", "no result"])[0] != "ok":
         return [f"NOTE {path} was not compared: it does not import here ({old.get(('import', ''), ['', 'no result'])[1]})"]
     plan = {}
     for n, a in old:
-        if n != "import": plan.setdefault(n, []).append(a)
+        if n not in ("import", "end"): plan.setdefault(n, []).append(a)
     with tempfile.NamedTemporaryFile("w") as f:
         json.dump(plan, f); f.flush()
-        new, code = observe("new", path, f.name); old2, _ = observe("old", path, f.name); new2, _ = observe("new", path, f.name)
+        new, old2, new2 = (observe(side, path, f.name) for side in ("new", "old", "new"))
     found = {"CHANGED": {}, "CRASH": {}}
     for (n, a), now in new.items():
         was = old.get((n, a), ["ok", "it existed"] if a == "..." else None)
@@ -103,7 +104,10 @@ def compare(path):
         kind = "CRASH" if now[0] == "crash" and not by_luck else "CHANGED"
         why = re.sub(r"-?\d[\d.]*", "N", now[1]) if kind == "CRASH" else ""  # one example for each way of crashing
         found[kind].setdefault((n, why), []).append(f"{n}({a}): was {ascii(was[1])[1:-1][:120]}, now {ascii(now[1])[1:-1][:120]}")
-    notes = [f"NOTE {path}: the new version ended the process early, so some calls were not compared"] if code else []
+    notes = []
+    if new.get(("import", ""), [""])[0] == "ok" and END not in new:
+        last = "{}({})".format(*list(new)[-1]) if len(new) > 1 else "its import"
+        notes = [f"{'CRASH' if END in old else 'NOTE'} {path}: the new version ended the process or ran for over {FILE_S} s, somewhere after {last}"]
     return notes + [f"{k} {path}: {hits[0]}" + (f" (and {len(hits) - 1} more calls like it)" if len(hits) > 1 else "") for k, byname in found.items() for hits in byname.values()]
 
 if __name__ == "__main__":
