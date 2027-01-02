@@ -226,3 +226,48 @@ def test_unknown_options_are_refused_and_logged(tmp_path):
         ok, out = d.call("p", caps, "1", op, target, args)
         assert not ok and "unknown option" in out and says in out and s.read("r")[-1][3]["out"] == out
     assert (wt / "f.txt").read_text() == "x\n" and not ran
+
+def racing(e, script, n=3, **checks):
+    e.checks(**{"unit": "grep -q good app.txt", **checks}); e.commit(); e.script(script)
+    e.run_args = lambda usd="1", old=e.run_args: (*old(usd), "--race", str(n))
+def children(pid): return subprocess.run(["pgrep", "-P", str(pid)], capture_output=True, text=True).stdout.split()
+def test_the_first_verified_racer_wins_and_the_others_are_stopped(e):
+    flag = e.tmp / "slow"
+    racing(e, {"a.1a": [["fs:write", "/w/app.txt", {"content": "bad"}]], "a.1b": [["fs:write", "/w/app.txt", {"content": "slow"}], ["exec", "unit", {}]], "a.1c": [["fs:write", "/w/app.txt", {"content": "good c"}]]},
+           unit=f"if grep -q slow app.txt; then echo $$ > {flag}; sleep 50; fi; grep -q good app.txt")
+    t = time.time(); code, out = e.run(); assert code == 0 and time.time() - t < 30, out
+    assert e.show("app.txt") == "good c"; x = e.explain(); assert "a.1c won the race" in x and "tries 1" in x, x
+    if flag.exists(): wait_for(lambda: gone(int(flag.read_text())), "the losing check to die", 3)
+    assert git(e.repo, "worktree", "list").count("\n") == 0
+def test_a_racer_still_working_when_another_wins_stops_at_its_next_call(e):
+    racing(e, {"a.1a": [GOOD], "a.1b": [["fs:read", "/w/app.txt", {}]] * 4000}, 2)
+    code, out = e.run(); x = e.explain(); assert code == 0 and "a.1b" in x and "another agent finished first" in x, x
+def test_when_every_racer_fails_the_task_is_raced_once_more(e):
+    racing(e, {"a": [], "a.2b": [GOOD]}, 2); code, out = e.run(); x = e.explain(); assert code == 0 and "a.2b won the race" in x and "tries 2" in x, x
+def test_race_budgets_count_for_every_racer(e):
+    racing(e, {"a": [GOOD]}, 3); code, out = e.run("0.003"); assert code == 2 and "85%" in out
+@pytest.mark.parametrize("sig", ["kill", "kill -9"])
+def test_no_racer_outlives_the_kernel(e, sig):
+    flag = e.tmp / "f"; racing(e, {"a": [GOOD, ["exec", "unit", {}]]}, 3, unit=f"grep -q good app.txt || exit 1; if [ ! -f {flag} ]; then sleep 3; touch {flag}; sleep 50; fi")
+    p = e.start(); wait_for(lambda: len(children(p.pid)) >= 3, "three racers"); kids = [int(c) for c in children(p.pid)]
+    if sig == "kill": assert e.cli("kill", e.id)[0] == 0
+    else: p.kill()
+    p.wait(15); wait_for(lambda: all(gone(k) for k in kids), "the racers to die", 15)
+    flag.touch(); code, out = e.resume(); assert code == 0 and e.show("app.txt") == "good", out
+    assert git(e.repo, "worktree", "list").count("\n") == 0
+
+def test_top_shows_the_run_and_hides_terminal_codes_an_agent_sends(e):
+    e.script({"a": [["fs:write", "/w/\x1b[2Jevil", {"content": "x"}], GOOD]}); assert e.run()[0] == 0
+    code, out = e.cli("top", "--once"); assert code == 0 and e.id in out and "VERIFIED" in out and "DENIED" in out and "finished" in out, out
+    assert "\x1b" not in out and "evil" in out and e.cli("top", e.id, "--once")[1].split("\n")[0] == out.split("\n")[0]
+    assert e.cli("top", "nope", "--once")[0] == 2
+def test_top_follows_a_run_that_is_still_going(e):
+    flag = e.tmp / "f"; e.checks(unit=f"grep -q good app.txt || exit 1; while [ ! -f {flag} ]; do sleep .1; done"); e.commit(); p = e.start()
+    wait_for(lambda: "RUNNING" in e.cli("top", "--once")[1], "top to show the task"); assert "running" in e.cli("top", "--once")[1].split("\n")[0]; flag.touch(); assert p.wait(20) == 0
+
+def test_behaviour_diff_refuses_to_run_without_a_sandbox(e):
+    c = e.repo / ".claude/workflow/eval.json"; c.write_text(json.dumps({**json.loads(c.read_text()), "behaviour_diff": True})); e.commit()
+    code, out = e.run(); assert code == 2 and "--image" in out and not list(e.home.glob("*.db"))
+def test_top_shows_tasks_that_have_not_started(e):
+    e.plan([task("a"), task("b", ["a"], "/w/b.txt")]); e.script({"a": []}); e.run(); code, out = e.cli("top", "--once")
+    assert code == 0 and re.search(r"^b +PENDING", out, re.M) and out.startswith(f"run {e.id}  stopped"), out

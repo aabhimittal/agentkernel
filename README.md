@@ -3,7 +3,9 @@
 Runs a plan of coding-agent tasks with hard limits. The planner and the agents propose; plain code decides. Every
 decision goes into an append-only log, so a run survives `kill -9` and can explain itself afterwards.
 
-**Status: M4.** One worker at a time, using the Claude Agent SDK. You write the plan; there is no planner yet.
+**Status: M4.** One task at a time, using the Claude Agent SDK. You write the plan; there is no planner yet.
+
+See it work in a minute, with scripted agents and no model: `demo/demo.sh` (needs Docker).
 
 ## Use
 
@@ -30,12 +32,34 @@ You need two things:
 
     agentkernel run plan.json --ceiling-usd 2 --image my-checks   # prints the run id
     agentkernel explain RUN                                       # why each task ran and how it ended
+    agentkernel top                                               # watch the latest run live
     agentkernel kill RUN
     agentkernel resume RUN                                        # after a crash, a kill or a budget stop
 
 Verified work lands on the branch `agentkernel/RUN`. Your checkout is never touched. To try a plan without a model, add
 `--script calls.json`, where the file maps task ids to tool calls:
 `{"rate-limit": [["fs:write", "/w/src/middleware/bucket.py", {"content": "..."}]]}`.
+
+## Racing agents
+
+`--race 3` lets three agents try each task at once, each in its own process and worktree. The first whose work passes
+every check wins, and the others are stopped. Each agent gets the task's full budget, so the plan may cost three times
+as much. Use it for tasks that often fail, not by default.
+
+## The behaviour diff
+
+A fix can pass its tests and still break other callers. With `"behaviour_diff": true` in `eval.json`, the kernel calls
+every public function in each changed Python file with about 70 kinds of input (lists, generators, dict views, empty
+values and so on), on the old and the new code.
+
+- **A call that worked and now crashes** fails the task, and the agent is told which call broke.
+- **A different result, or an error the code raises on purpose,** is listed by `explain` and does not fail the task.
+
+It needs `--image` with `python3` in it. No model is involved. Over 108 commits of
+[boltons](https://github.com/mahmoud/boltons) it flagged two: one that broke a whole module, and one false alarm. With
+38 commits that mention a fix or bug undone, it flagged three, so treat a clean result as weak evidence. It does not
+call methods, pass optional arguments or make up objects your code defines. Like any test, it runs the code it judges, so
+it catches mistakes, not an agent that sets out to fool it.
 
 ## The sandbox
 
@@ -68,6 +92,10 @@ copied in, and only the exit code and output come back.
 - No agent tool has an external effect yet. If one is added, a task it leaves in `NEEDS_HUMAN` has no command to clear it.
 - State lives in `~/.agentkernel` (or `AGENTKERNEL_HOME`). Finished runs are never cleaned up.
 - The whole log is re-read for each decision: fine for thousands of events, slow for millions.
+
+## A real kernel, to learn from
+
+[`os/`](os) is a separate side project: a small bootable x86 kernel built on the same ideas.
 
 ## Develop
 
